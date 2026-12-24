@@ -1,0 +1,13 @@
+{
+	"admin/services/vpnhub": {
+		"title": "VPN Hub",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "vpnhub/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-vpnhub" ]
+		}
+	}
+}

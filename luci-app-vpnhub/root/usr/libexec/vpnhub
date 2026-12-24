@@ -1,0 +1,1054 @@
+#!/bin/sh
+# VPN Hub backend (v0.2, build 2026-12-24.6).
+# Called by the LuCI page: /usr/libexec/vpnhub <command> [args]
+# Output is JSON. See PLAN.md for the API.
+
+set -u
+
+BACKEND_TMP="/tmp/vpnhub"
+UPLOAD="/tmp/vpnhub-upload"
+WG_PREFIX="vpwg_"
+OVPN_NET_PREFIX="vpov_"
+OVPN_DEV_PREFIX="tunvp_"
+DEFAULT_DNS="1.1.1.1"
+
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\000-\037'
+}
+
+log() {
+	logger -t vpnhub "$1" 2>/dev/null || true
+}
+
+fail() {
+	log "error: $1"
+	printf '{"ok":false,"error":"%s"}\n' "$(json_escape "$1")"
+	exit 0
+}
+
+valid_name() {
+	case "$1" in
+		''|*[!a-z0-9_]*) return 1 ;;
+	esac
+	[ ${#1} -ge 1 ] && [ ${#1} -le 8 ]
+}
+
+# aa:bb:.. -> aabb..
+mac_norm() {
+	printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -cd '0-9a-f'
+}
+
+mac_pretty() {
+	local m
+	# Normalise first so this is safe to call on a MAC that already has colons.
+	m=$(mac_norm "$1")
+	printf '%s' "$m" | sed 's/../&:/g; s/:$//'
+}
+
+mac_sec() {
+	printf 'r_%s' "$(mac_norm "$1")"
+}
+
+tunnel_exists() {
+	[ -n "${1:-}" ] && [ "$(uci -q get "vpnhub.$1")" = "tunnel" ]
+}
+
+tunnel_list() {
+	uci -q show vpnhub 2>/dev/null | sed -n 's/^vpnhub\.\([^.=]*\)=tunnel$/\1/p'
+}
+
+rule_list() {
+	uci -q show vpnhub 2>/dev/null | sed -n 's/^vpnhub\.\([^.=]*\)=rule$/\1/p'
+}
+
+tunnel_enabled() {
+	[ "$(uci -q get "vpnhub.$1.enabled" 2>/dev/null)" != "0" ]
+}
+
+sanitize_uplink() {
+	# Prints a safe network device name, or nothing.
+	local u
+	u="${1:-}"
+	case "$u" in
+		''|*[!A-Za-z0-9_.-]*) printf '' ; return 0 ;;
+	esac
+	[ ${#u} -le 15 ] || { printf ''; return 0; }
+	printf '%s' "$u"
+}
+
+valid_uplink() {
+	[ -z "${1:-}" ] || [ -e "/sys/class/net/$1" ]
+}
+
+# Fill /tmp/vpnhub.devices with "mac ip hostname", one per line.
+build_devices() {
+	# All variables are local: callers pass MACs and IPs in variables with the
+	# same names, and ash shares variables between functions otherwise.
+	local lan_dev mac host ip _exp _rest _hw _flags hwaddr _mask dev
+	: > "$BACKEND_TMP.devices"
+	lan_dev=$(uci -q get network.lan.device 2>/dev/null)
+	[ -n "$lan_dev" ] || lan_dev="br-lan"
+	[ -r /tmp/dhcp.leases ] && while read -r _exp mac ip host _rest; do
+		[ -n "$mac" ] || continue
+		mac=$(printf '%s' "$mac" | tr 'A-Z' 'a-z')
+		[ "$host" = "*" ] && host=""
+		grep -q "^$mac " "$BACKEND_TMP.devices" && continue
+		printf '%s %s %s\n' "$mac" "$ip" "$host" >> "$BACKEND_TMP.devices"
+	done < /tmp/dhcp.leases
+	[ -r /proc/net/arp ] && while read -r ip _hw _flags hwaddr _mask dev _rest; do
+		[ "$ip" = "IP" ] && continue
+		[ "$dev" = "$lan_dev" ] || continue
+		case "$hwaddr" in ''|00:00:00:00:00:00) continue ;; esac
+		mac=$(printf '%s' "$hwaddr" | tr 'A-Z' 'a-z')
+		grep -q "^$mac " "$BACKEND_TMP.devices" && continue
+		printf '%s %s \n' "$mac" "$ip" >> "$BACKEND_TMP.devices"
+	done < /proc/net/arp
+}
+
+# The devices file stores MACs as aa:bb:cc:dd:ee:ff. Accept any MAC format here.
+ip_for_mac() {
+	local m
+	m=$(mac_norm "$1")
+	awk -v m="$m" '{ x = $1; gsub(/:/, "", x); if (x == m) { print $2; exit } }' "$BACKEND_TMP.devices" 2>/dev/null
+}
+
+host_for_mac() {
+	local m
+	m=$(mac_norm "$1")
+	awk -v m="$m" '{ x = $1; gsub(/:/, "", x); if (x == m) { print $3; exit } }' "$BACKEND_TMP.devices" 2>/dev/null
+}
+
+# Add one nftables counter per device to count forwarded traffic.
+# Upload = packets from the device (ether saddr), download = packets to it (ether daddr).
+ensure_counters() {
+	# Count by IPv4 address, not by Ethernet address. At the forward hook the
+	# IP header is always there, while the Ethernet header is not reliable for
+	# both directions. Upload = source is the device, download = destination.
+	local list addr
+	list=$(awk '{ print $2 }' "$BACKEND_TMP.devices" 2>/dev/null | sort -u | tr '\n' ' ' | sed 's/ *$//')
+	if [ -f "$BACKEND_TMP.counters" ] && [ "$(cat "$BACKEND_TMP.counters")" = "$list" ] \
+		&& nft list table inet vpnhub >/dev/null 2>&1; then
+		return 0
+	fi
+	nft delete table inet vpnhub 2>/dev/null
+	nft add table inet vpnhub 2>/dev/null || return 0
+	nft add chain inet vpnhub dev '{ type filter hook forward priority -10; policy accept; }' 2>/dev/null || return 0
+	for addr in $list; do
+		nft add rule inet vpnhub dev meta nfproto ipv4 ip saddr "$addr" \
+			counter comment "\"vpnhub_up_$addr\"" 2>/dev/null
+		nft add rule inet vpnhub dev meta nfproto ipv4 ip daddr "$addr" \
+			counter comment "\"vpnhub_down_$addr\"" 2>/dev/null
+	done
+	printf '%s' "$list" > "$BACKEND_TMP.counters"
+}
+
+# Read counters into /tmp/vpnhub.counts as "mac up|down bytes".
+read_counters() {
+	: > "$BACKEND_TMP.counts"
+	nft list chain inet vpnhub dev 2>/dev/null \
+		| sed -n 's/.*bytes \([0-9][0-9]*\).*comment "vpnhub_\(up\|down\)_\([^"]*\)".*/\3 \2 \1/p' \
+		> "$BACKEND_TMP.counts"
+}
+
+dev_stat() {
+	# $1 = mac, $2 = up|down
+	awk -v m="$1" -v d="$2" '$1 == m && $2 == d { print $3; found=1 } END { if (!found) print 0 }' "$BACKEND_TMP.counts"
+}
+
+iface_stat() {
+	if [ -r "/sys/class/net/$1/statistics/rx_bytes" ]; then
+		printf '%s %s' "$(cat "/sys/class/net/$1/statistics/rx_bytes" 2>/dev/null || echo 0)" \
+			"$(cat "/sys/class/net/$1/statistics/tx_bytes" 2>/dev/null || echo 0)"
+	else
+		printf '0 0'
+	fi
+}
+
+wg_tunnel_up() {
+	local now hs
+	now=$(date +%s)
+	hs=$(wg show "$1" latest-handshakes 2>/dev/null | awk '{ if ($2 + 0 > 0) print $2 }' | sort -n | tail -n 1)
+	[ -n "$hs" ] || return 1
+	[ $((now - hs)) -le 180 ]
+}
+
+tunnel_endpoint() {
+	local psec h p
+	case "$1" in
+		wireguard)
+			psec=$(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.]*\)=wireguard_${WG_PREFIX}$2\$/\1/p" | head -n 1)
+			[ -n "$psec" ] || return 0
+			h=$(uci -q get "network.$psec.endpoint_host" 2>/dev/null)
+			p=$(uci -q get "network.$psec.endpoint_port" 2>/dev/null)
+			[ -n "$h" ] && printf '%s:%s' "$h" "${p:-51820}"
+			;;
+		openvpn)
+			[ -r "/etc/openvpn/$2.conf" ] || return 0
+			sed -n 's/^[ \t]*remote[ \t][ \t]*\([^ \t]*\).*/\1/p' "/etc/openvpn/$2.conf" | head -n 1
+			;;
+	esac
+}
+
+resolve_host_ipv4() {
+	# $1 = hostname or IPv4 address. Prints IPv4 addresses, one per line.
+	local host ips
+	host="${1:-}"
+	[ -n "$host" ] || return 0
+	case "$host" in
+		*[!0-9.]*) ;;
+		*) printf '%s\n' "$host"; return 0 ;;
+	esac
+	ips=""
+	if command -v resolveip >/dev/null 2>&1; then
+		ips=$(resolveip -4 "$host" 2>/dev/null | awk '{
+			for (i = 1; i <= NF; i++)
+				if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print $i
+		}' | sort -u)
+	fi
+	if [ -z "$ips" ]; then
+		ips=$(nslookup "$host" 127.0.0.1 2>/dev/null | awk '
+			/^Name:/ { seen = 1; next }
+			seen && /^Address/ {
+				sub(/^Address[^:]*:[ \t]*/, "")
+				if ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) print $1
+			}' | sort -u)
+	fi
+	[ -n "$ips" ] && printf '%s\n' "$ips"
+	return 0
+}
+
+tunnel_endpoint_hosts() {
+	# Prints the server host name(s) or IP(s) of a tunnel, one per line.
+	local name type iface psec h
+	name="$1"
+	type=$(uci -q get "vpnhub.$name.type" 2>/dev/null)
+	case "$type" in
+		wireguard)
+			iface=$(uci -q get "vpnhub.$name.interface" 2>/dev/null)
+			[ -n "$iface" ] || return 0
+			psec=$(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.]*\)=wireguard_$iface$/\1/p" | head -n 1)
+			[ -n "$psec" ] || return 0
+			h=$(uci -q get "network.$psec.endpoint_host" 2>/dev/null)
+			[ -n "$h" ] && printf '%s\n' "$h"
+			;;
+		openvpn)
+			[ -r "/etc/openvpn/$name.conf" ] || return 0
+			sed -n 's/^[ \t]*remote[ \t][ \t]*\([^ \t]*\).*/\1/p' "/etc/openvpn/$name.conf" | sort -u
+			;;
+	esac
+	return 0
+}
+
+apply_uplink_routes() {
+	# For each VPN with a chosen uplink, add a host route to its server IP
+	# through that uplink. The router's VPN packets then leave by that adapter.
+	local file old_ip old_gw old_dev ip gw dev t uplink h r_ip
+	file="$BACKEND_TMP.uplink_routes"
+	if [ -r "$file" ]; then
+		while IFS='|' read -r old_ip old_gw old_dev; do
+			[ -n "$old_ip" ] && [ -n "$old_dev" ] || continue
+			if [ -n "$old_gw" ]; then
+				ip route del "$old_ip/32" via "$old_gw" dev "$old_dev" 2>/dev/null
+			else
+				ip route del "$old_ip/32" dev "$old_dev" 2>/dev/null
+			fi
+		done < "$file"
+	fi
+	: > "$file"
+	for t in $(tunnel_list); do
+		uplink=$(uci -q get "vpnhub.$t.uplink" 2>/dev/null)
+		[ -n "$uplink" ] || continue
+		gw=$(ip -4 route show default dev "$uplink" 2>/dev/null | sed -n 's/.* via \([^ ]*\).*/\1/p' | head -n 1)
+		[ -n "$gw" ] || continue
+		for h in $(tunnel_endpoint_hosts "$t"); do
+			for r_ip in $(resolve_host_ipv4 "$h"); do
+				ip route replace "$r_ip/32" via "$gw" dev "$uplink" 2>/dev/null || continue
+				printf '%s|%s|%s\n' "$r_ip" "$gw" "$uplink" >> "$file"
+			done
+		done
+	done
+}
+
+# ---------------------------------------------------------------------------
+# status
+# ---------------------------------------------------------------------------
+cmd_status() {
+	local def killswitch sep line dev gw metric t type iface dns enabled up rx tx ep mac ip host rule via down label desc country uplink
+	build_devices
+	ensure_counters
+	read_counters
+
+	def=$(uci -q get vpnhub.config.default_tunnel 2>/dev/null)
+	killswitch=$(uci -q get vpnhub.config.strict_killswitch 2>/dev/null)
+	[ "$killswitch" = "1" ] || killswitch=0
+
+	printf '{"default_tunnel":"%s","strict_killswitch":%s,"uplinks":[' \
+		"$(json_escape "$def")" "$killswitch"
+
+	ip -4 route show default 2>/dev/null | {
+		sep=""
+		while read -r line; do
+			dev=$(printf '%s\n' "$line" | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+			gw=$(printf '%s\n' "$line" | sed -n 's/.* via \([^ ]*\).*/\1/p')
+			metric=$(printf '%s\n' "$line" | sed -n 's/.* metric \([0-9]*\).*/\1/p')
+			[ -n "$metric" ] || metric=0
+			[ -n "$dev" ] || continue
+			printf '%s{"device":"%s","gateway":"%s","metric":%s}' \
+				"$sep" "$(json_escape "$dev")" "$(json_escape "$gw")" "$metric"
+			sep=","
+		done
+	}
+	printf '],"tunnels":['
+
+	sep=""
+	for t in $(tunnel_list); do
+		type=$(uci -q get "vpnhub.$t.type" 2>/dev/null)
+		iface=$(uci -q get "vpnhub.$t.interface" 2>/dev/null)
+		dev=$(uci -q get "vpnhub.$t.dev" 2>/dev/null)
+		dns=$(uci -q get "vpnhub.$t.dns" 2>/dev/null)
+		enabled=$(uci -q get "vpnhub.$t.enabled" 2>/dev/null)
+		[ "$enabled" = "0" ] || enabled=1
+		up=false
+		if [ "$enabled" = "1" ]; then
+			case "$type" in
+				wireguard) wg_tunnel_up "$dev" && up=true ;;
+				openvpn) [ -n "$dev" ] && [ -e "/sys/class/net/$dev" ] && up=true ;;
+			esac
+		fi
+		set -- $(iface_stat "$dev")
+		rx=${1:-0}; tx=${2:-0}
+		ep=$(tunnel_endpoint "$type" "$t")
+		label=$(uci -q get "vpnhub.$t.label" 2>/dev/null)
+		desc=$(uci -q get "vpnhub.$t.description" 2>/dev/null)
+		country=$(uci -q get "vpnhub.$t.country" 2>/dev/null)
+		uplink=$(uci -q get "vpnhub.$t.uplink" 2>/dev/null)
+		printf '%s{"name":"%s","label":"%s","description":"%s","country":"%s","type":"%s","up":%s,"enabled":%s,"uplink":"%s","interface":"%s","dev":"%s","dns":"%s","endpoint":"%s","rx":%s,"tx":%s}' \
+			"$sep" "$(json_escape "$t")" "$(json_escape "$label")" "$(json_escape "$desc")" "$(json_escape "$country")" \
+			"$(json_escape "$type")" "$up" "$enabled" "$(json_escape "$uplink")" \
+			"$(json_escape "$iface")" "$(json_escape "$dev")" "$(json_escape "$dns")" \
+			"$(json_escape "$ep")" "$rx" "$tx"
+		sep=","
+	done
+
+	printf '],"devices":['
+
+	sep=""
+	while read -r mac ip host; do
+		[ -n "$mac" ] || continue
+		rule=$(uci -q get "vpnhub.$(mac_sec "$mac").tunnel" 2>/dev/null)
+		# A rule for a paused VPN is kept, but the device follows the default.
+		if [ -n "$rule" ] && [ "$rule" != "direct" ] && ! tunnel_enabled "$rule"; then
+			rule=""
+		fi
+		if [ -n "$rule" ]; then
+			via="$rule"
+		elif [ -n "$def" ]; then
+			via="$def"
+		else
+			via="direct"
+		fi
+		up=$(dev_stat "$ip" up)
+		down=$(dev_stat "$ip" down)
+		printf '%s{"hostname":"%s","ip":"%s","mac":"%s","rule":"%s","via":"%s","rx":%s,"tx":%s}' \
+			"$sep" "$(json_escape "$host")" "$(json_escape "$ip")" "$(json_escape "$mac")" \
+			"$(json_escape "$rule")" "$(json_escape "$via")" "$down" "$up"
+		sep=","
+	done < "$BACKEND_TMP.devices"
+
+	printf ']}\n'
+}
+
+# ---------------------------------------------------------------------------
+# apply: rebuild firewall, PBR policies and counters from UCI state
+# ---------------------------------------------------------------------------
+
+ensure_static_lease() {
+	# $1 = mac (any format), $2 = ip, $3 = hostname
+	local mac pmac sec s m
+	[ -n "$2" ] || return 0
+	mac=$(mac_norm "$1")
+	[ ${#mac} -eq 12 ] || return 0
+	pmac=$(mac_pretty "$mac")
+	sec=""
+	for s in $(uci -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.]*\)=host$/\1/p'); do
+		m=$(mac_norm "$(uci -q get "dhcp.$s.mac" 2>/dev/null)")
+		if [ "$m" = "$mac" ]; then
+			sec="$s"
+			break
+		fi
+	done
+	if [ -z "$sec" ]; then
+		sec="vpnhub_$mac"
+		uci set "dhcp.$sec=host"
+	fi
+	# dnsmasq needs the colon form (aa:bb:cc:dd:ee:ff).
+	uci set "dhcp.$sec.mac=$pmac"
+	uci set "dhcp.$sec.ip=$2"
+	[ -n "$3" ] && uci set "dhcp.$sec.name=$3"
+	uci -q commit dhcp
+}
+
+# Fix static leases made by older VPN Hub builds (MAC without colons).
+repair_static_leases() {
+	local changed s cur m pm
+	changed=0
+	for s in $(uci -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\(vpnhub_[^.]*\)=host$/\1/p'); do
+		cur=$(uci -q get "dhcp.$s.mac" 2>/dev/null)
+		m=$(mac_norm "$cur")
+		[ ${#m} -eq 12 ] || continue
+		pm=$(mac_pretty "$m")
+		if [ "$pm" != "$cur" ]; then
+			uci set "dhcp.$s.mac=$pm"
+			changed=1
+		fi
+	done
+	[ "$changed" = "1" ] && uci -q commit dhcp
+	return 0
+}
+
+apply_all() {
+	# $1 = "network" when a tunnel was added or removed: only then reload
+	# network/openvpn. Reloading network for a device rule bounces the tunnel
+	# and pbr can fail to set it up while the device is missing.
+	local do_net zone ifaces cur fw_changed i t strict sec rsec mac tun ip host ms psec tif label tdns def lan_dev lan_cidr src
+	do_net="${1:-}"
+	log "apply start: ${do_net:-manual}"
+	repair_static_leases
+	build_devices
+
+	# --- firewall: put our tunnel interfaces in the wan zone ---
+	zone=$(uci show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.]*\)\.name='wan'$/\1/p" | head -n 1)
+	ifaces=""
+	for t in $(tunnel_list); do
+		i=$(uci -q get "vpnhub.$t.interface" 2>/dev/null)
+		[ -n "$i" ] && ifaces="$ifaces $i"
+	done
+	if [ -n "$zone" ]; then
+		cur=$(uci -q get "firewall.$zone.network" 2>/dev/null)
+		fw_changed=0
+		for i in $ifaces; do
+			case " $cur " in
+				*" $i "*) ;;
+				*) uci add_list "firewall.$zone.network=$i"; fw_changed=1 ;;
+			esac
+		done
+		for i in $cur; do
+			case "$i" in
+				vpwg_*|vpov_*)
+					case " $ifaces " in
+						*" $i "*) ;;
+						*) uci del_list "firewall.$zone.network=$i"; fw_changed=1 ;;
+					esac
+					;;
+			esac
+		done
+		if [ "$fw_changed" = "1" ]; then
+			uci -q commit firewall
+			[ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1
+		fi
+	fi
+
+	# --- PBR base options ---
+	uci set pbr.config.enabled='1'
+	strict=$(uci -q get vpnhub.config.strict_killswitch 2>/dev/null)
+	if [ "$strict" = "1" ]; then
+		uci set pbr.config.strict_enforcement='1'
+	else
+		uci set pbr.config.strict_enforcement='0'
+	fi
+	uci set pbr.config.ipv6_enabled='0'
+
+	# remove old VPN Hub policies
+	for sec in $(uci show pbr 2>/dev/null | sed -n 's/^pbr\.\([^.]*\)=\(policy\|dns_policy\)$/\1/p'); do
+		case "$sec" in
+			vpnhub_*) uci -q delete "pbr.$sec" ;;
+		esac
+	done
+
+	# --- per-device rules ---
+	exceptions=""
+	for rsec in $(rule_list); do
+		mac=$(mac_norm "$(uci -q get "vpnhub.$rsec.mac" 2>/dev/null)")
+		tun=$(uci -q get "vpnhub.$rsec.tunnel" 2>/dev/null)
+		[ ${#mac} -eq 12 ] || continue
+		if [ "$tun" != "direct" ] && ! tunnel_exists "$tun"; then
+			uci -q delete "vpnhub.$rsec"
+			continue
+		fi
+		# Paused VPN: skip the rule so the device falls back to the default.
+		if [ "$tun" != "direct" ] && ! tunnel_enabled "$tun"; then
+			continue
+		fi
+		ip=$(ip_for_mac "$mac")
+		[ -n "$ip" ] || continue
+		host=$(host_for_mac "$mac")
+		[ -n "$host" ] || host="$mac"
+		exceptions="$exceptions $ip"
+		ms=$(mac_norm "$mac")
+		psec="vpnhub_d_$ms"
+		if [ "$tun" = "direct" ]; then
+			tif="wan"
+			label="VPN Hub $host -> direct"
+			tdns=""
+		else
+			tif=$(uci -q get "vpnhub.$tun.interface" 2>/dev/null)
+			[ -n "$tif" ] || continue
+			label="VPN Hub $host -> $tun"
+			tdns=$(uci -q get "vpnhub.$tun.dns" 2>/dev/null)
+		fi
+		uci set "pbr.$psec=policy"
+		uci set "pbr.$psec.name=$label"
+		uci set "pbr.$psec.enabled=1"
+		uci set "pbr.$psec.interface=$tif"
+		uci set "pbr.$psec.src_addr=$ip"
+		if [ -n "$tdns" ]; then
+			uci set "pbr.vpnhub_dns_d_$ms=dns_policy"
+			uci set "pbr.vpnhub_dns_d_$ms.name=VPN Hub DNS $host"
+			uci set "pbr.vpnhub_dns_d_$ms.enabled=1"
+			uci set "pbr.vpnhub_dns_d_$ms.src_addr=$ip"
+			uci set "pbr.vpnhub_dns_d_$ms.dest_dns=$tdns"
+		fi
+	done
+
+	# --- default tunnel (all devices, except those with their own rule) ---
+	def=$(uci -q get vpnhub.config.default_tunnel 2>/dev/null)
+	if [ -n "$def" ] && tunnel_exists "$def" && tunnel_enabled "$def"; then
+		tif=$(uci -q get "vpnhub.$def.interface" 2>/dev/null)
+		tdns=$(uci -q get "vpnhub.$def.dns" 2>/dev/null)
+		lan_dev=$(uci -q get network.lan.device 2>/dev/null)
+		[ -n "$lan_dev" ] || lan_dev="br-lan"
+		lan_cidr=$(ip -4 route show dev "$lan_dev" scope link 2>/dev/null | awk '{ print $1; exit }')
+		src=""
+		if [ -n "$exceptions" ]; then
+			for ip in $exceptions; do
+				src="$src !$ip"
+			done
+			src=${src# }
+		else
+			src="$lan_cidr"
+		fi
+		if [ -n "$tif" ] && [ -n "$src" ]; then
+			uci set pbr.vpnhub_default=policy
+			uci set pbr.vpnhub_default.name="VPN Hub default -> $def"
+			uci set pbr.vpnhub_default.enabled=1
+			uci set pbr.vpnhub_default.interface="$tif"
+			uci set pbr.vpnhub_default.src_addr="$src"
+			if [ -n "$tdns" ]; then
+				uci set pbr.vpnhub_dns_default=dns_policy
+				uci set pbr.vpnhub_dns_default.name="VPN Hub default DNS"
+				uci set pbr.vpnhub_dns_default.enabled=1
+				uci set pbr.vpnhub_dns_default.src_addr="$src"
+				uci set pbr.vpnhub_dns_default.dest_dns="$tdns"
+			fi
+		fi
+	fi
+
+	uci -q commit pbr
+
+	# --- routes that send each VPN's server traffic out its chosen uplink ---
+	apply_uplink_routes
+
+	# --- reload services ---
+	if [ "$do_net" = "network" ]; then
+		[ -x /etc/init.d/network ] && /etc/init.d/network reload >/dev/null 2>&1
+		# Only touch OpenVPN when an OpenVPN VPN was added, changed or removed.
+		if [ -x /etc/init.d/openvpn ] && [ -e "$BACKEND_TMP.openvpn_reload" ]; then
+			rm -f "$BACKEND_TMP.openvpn_reload"
+			/etc/init.d/openvpn enable >/dev/null 2>&1
+			/etc/init.d/openvpn restart >/dev/null 2>&1
+		fi
+		sleep 2
+	fi
+	if [ -x /etc/init.d/pbr ]; then
+		/etc/init.d/pbr enable >/dev/null 2>&1
+		/etc/init.d/pbr restart >/dev/null 2>&1
+	fi
+
+	# counters must be rebuilt (device list may have changed; pbr does not touch our table)
+	rm -f "$BACKEND_TMP.counters"
+	ensure_counters
+	log "apply done: ${do_net:-manual}"
+}
+
+schedule_apply() {
+	# Reload network, OpenVPN and PBR in the background. These steps can take
+	# longer than the 20 seconds LuCI waits for a command reply.
+	local lock pending n
+	lock="$BACKEND_TMP.apply.lock"
+	pending="$BACKEND_TMP.apply.pending"
+	: > "$pending"
+	(
+		n=0
+		while ! mkdir "$lock" 2>/dev/null; do
+			n=$((n + 1))
+			[ "$n" -ge 90 ] && exit 0
+			sleep 1
+		done
+		while [ -e "$pending" ]; do
+			rm -f "$pending"
+			apply_all network >"$BACKEND_TMP.apply.log" 2>&1
+		done
+		rmdir "$lock" 2>/dev/null
+	) </dev/null >/dev/null 2>&1 &
+}
+
+# ---------------------------------------------------------------------------
+# tunnel-add
+# ---------------------------------------------------------------------------
+
+# Normalise a WireGuard conf to "section<TAB>key<TAB>value" lines.
+wg_normalise() {
+	awk '
+	BEGIN { sec = "" }
+	{
+		a = $0
+		sub(/\r$/, "", a)
+		gsub(/^\357\273\277+/, "", a)
+		gsub(/^[ \t]+|[ \t]+$/, "", a)
+		if (a == "" || a ~ /^[#;]/) next
+		if (match(a, /\[[^]]+\]/)) {
+			sec = tolower(substr(a, RSTART + 1, RLENGTH - 2))
+			gsub(/[^a-z0-9]/, "", sec)
+			if (index(sec, "interface") > 0) sec = "interface"
+			else if (index(sec, "peer") > 0) sec = "peer"
+			next
+		}
+		i = index(a, "=")
+		if (i == 0) next
+		k = tolower(substr(a, 1, i - 1))
+		gsub(/[^a-z0-9]/, "", k)
+		v = substr(a, i + 1)
+		gsub(/^[ \t]+|[ \t]+$/, "", v)
+		if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+		if (k != "") print sec "\t" k "\t" v
+	}' "$1"
+}
+
+wg_get() {
+	# $1 = section, $2 = key, $3 = file
+	awk -F '\t' -v s="$1" -v k="$2" '$1 == s && $2 == k { print $3; exit }' "$3"
+}
+
+wg_getall() {
+	awk -F '\t' -v s="$1" -v k="$2" '$1 == s && $2 == k { print $3 }' "$3"
+}
+
+sanitize_text() {
+	# $1 = text, $2 = max length
+	printf '%s' "${1:-}" | tr -d '\000-\037' | cut -c "1-${2:-80}"
+}
+
+set_tunnel_uplink() {
+	# $1 = tunnel name, $2 = uplink device (empty = auto)
+	local name uplink
+	name="$1"
+	uplink=$(sanitize_uplink "${2:-}")
+	if [ -n "$uplink" ]; then
+		uci set "vpnhub.$name.uplink=$uplink"
+	else
+		uci -q delete "vpnhub.$name.uplink"
+	fi
+}
+
+set_tunnel_meta() {
+	# $1 = tunnel name, $2 = display name, $3 = description, $4 = country code
+	local name label desc country
+	name="$1"
+	label=$(sanitize_text "${2:-}" 40)
+	desc=$(sanitize_text "${3:-}" 160)
+	country=$(printf '%s' "${4:-}" | tr 'a-z' 'A-Z' | tr -cd 'A-Z')
+	[ ${#country} -eq 2 ] || country=""
+	if [ -n "$label" ]; then
+		uci set "vpnhub.$name.label=$label"
+	else
+		uci -q delete "vpnhub.$name.label"
+	fi
+	if [ -n "$desc" ]; then
+		uci set "vpnhub.$name.description=$desc"
+	else
+		uci -q delete "vpnhub.$name.description"
+	fi
+	if [ -n "$country" ]; then
+		uci set "vpnhub.$name.country=$country"
+	else
+		uci -q delete "vpnhub.$name.country"
+	fi
+}
+
+add_wireguard() {
+	local name iface norm priv addr dns_list mtu pub psk ep allowed ka first_dns peers d host port peer a
+	name="$1"
+	[ -f "$UPLOAD" ] || fail "No config file was uploaded."
+	iface="${WG_PREFIX}$name"
+	if [ "$(uci -q get "network.$iface")" = "interface" ] || tunnel_exists "$name"; then
+		fail "A VPN named '$name' already exists."
+	fi
+
+	norm="$BACKEND_TMP.wg.norm"
+	wg_normalise "$UPLOAD" > "$norm"
+
+	priv=$(wg_get interface privatekey "$norm")
+	[ -n "$priv" ] || priv=$(awk -F '\t' '$2 == "privatekey" { print $3; exit }' "$norm")
+	addr=$(wg_getall interface address "$norm" | tr ',' ' ')
+	[ -n "$addr" ] || addr=$(awk -F '\t' '$2 == "address" { print $3; exit }' "$norm" | tr ',' ' ')
+	dns_list=$(wg_getall interface dns "$norm" | tr ',' ' ')
+	[ -n "$dns_list" ] || dns_list=$(awk -F '\t' '$2 == "dns" { print $3; exit }' "$norm" | tr ',' ' ')
+	mtu=$(wg_get interface mtu "$norm")
+	pub=$(wg_get peer publickey "$norm")
+	[ -n "$pub" ] || pub=$(awk -F '\t' '$2 == "publickey" { print $3; exit }' "$norm")
+	psk=$(wg_get peer presharedkey "$norm")
+	[ -n "$psk" ] || psk=$(awk -F '\t' '$2 == "presharedkey" { print $3; exit }' "$norm")
+	ep=$(wg_get peer endpoint "$norm")
+	[ -n "$ep" ] || ep=$(awk -F '\t' '$2 == "endpoint" { print $3; exit }' "$norm")
+	allowed=$(wg_getall peer allowedips "$norm" | tr ',' ' ')
+	[ -n "$allowed" ] || allowed=$(awk -F '\t' '$2 == "allowedips" { print $3; exit }' "$norm" | tr ',' ' ')
+	ka=$(wg_get peer persistentkeepalive "$norm")
+
+	if [ -z "$priv" ]; then
+		seen=$(awk -F '\t' 'NF >= 2 { print $2 }' "$norm" | sort -u | tr '\n' ' ' | sed 's/ *$//')
+		fail "No PrivateKey found in [Interface]. Keys seen: ${seen:-none}. Check that the file has [Interface] and a line PrivateKey = ..."
+	fi
+	[ -n "$addr" ] || fail "No Address found in [Interface]."
+	[ -n "$pub" ] || fail "No PublicKey found in [Peer]."
+	peers=$(awk -F '\t' '$1 == "peer" && $2 == "publickey" { c++ } END { print c + 0 }' "$norm")
+	[ "$peers" -le 1 ] || fail "The config has more than one [Peer]. Only one peer is supported."
+
+	first_dns=""
+	for d in $dns_list; do
+		case "$d" in
+			*:*) ;;
+			*) [ -n "$first_dns" ] || first_dns="$d" ;;
+		esac
+	done
+	[ -n "$first_dns" ] || first_dns="$DEFAULT_DNS"
+
+	uci -q delete "network.$iface"
+	uci set "network.$iface=interface"
+	uci set "network.$iface.proto=wireguard"
+	uci set "network.$iface.private_key=$priv"
+	for a in $addr; do
+		uci add_list "network.$iface.addresses=$a"
+	done
+	for d in $dns_list; do
+		uci add_list "network.$iface.dns=$d"
+	done
+	[ -n "$mtu" ] && uci set "network.$iface.mtu=$mtu"
+
+	peer="network.${iface}_peer"
+	uci -q delete "$peer"
+	uci set "$peer=wireguard_$iface"
+	uci set "$peer.public_key=$pub"
+	[ -n "$psk" ] && uci set "$peer.preshared_key=$psk"
+	if [ -n "$ep" ]; then
+		case "$ep" in
+			*:*) host=${ep%:*}; port=${ep##*:} ;;
+			*) host="$ep"; port=51820 ;;
+		esac
+		host=$(printf '%s' "$host" | tr -d '[]')
+		uci set "$peer.endpoint_host=$host"
+		uci set "$peer.endpoint_port=$port"
+	fi
+	if [ -n "$allowed" ]; then
+		for a in $allowed; do
+			uci add_list "$peer.allowed_ips=$a"
+		done
+	else
+		uci add_list "$peer.allowed_ips=0.0.0.0/0"
+	fi
+	# Without keepalive, WireGuard stays silent until a routed packet arrives,
+	# so the handshake never starts and the VPN looks offline.
+	[ -n "$ka" ] || ka=25
+	uci set "$peer.persistent_keepalive=$ka"
+	# VPN Hub routes traffic with PBR. Let netifd leave the main table alone.
+	uci set "$peer.route_allowed_ips=0"
+	uci set "$peer.disabled=0"
+	uci -q delete "network.$iface.disabled"
+	uci -q commit network
+
+	uci -q delete "vpnhub.$name"
+	uci set "vpnhub.$name=tunnel"
+	uci set "vpnhub.$name.type=wireguard"
+	uci set "vpnhub.$name.interface=$iface"
+	uci set "vpnhub.$name.dev=$iface"
+	uci set "vpnhub.$name.dns=$first_dns"
+	uci set "vpnhub.$name.enabled=1"
+	set_tunnel_meta "$name" "${2:-}" "${3:-}" "${4:-}"
+	set_tunnel_uplink "$name" "${5:-}"
+	uci -q commit vpnhub
+
+	schedule_apply
+	log "tunnel added: $name (wireguard)"
+	printf '{"ok":true,"name":"%s","type":"wireguard","interface":"%s"}\n' \
+		"$(json_escape "$name")" "$(json_escape "$iface")"
+}
+
+add_openvpn() {
+	local name netif dev out
+	name="$1"
+	[ -f "$UPLOAD" ] || fail "No config file was uploaded."
+	if ! command -v openvpn >/dev/null 2>&1; then
+		fail "OpenVPN is not installed. On the router run: apk add openvpn-openssl"
+	fi
+	if tunnel_exists "$name" || [ "$(uci -q get "openvpn.$name")" = "openvpn" ]; then
+		fail "A VPN named '$name' already exists."
+	fi
+
+	netif="${OVPN_NET_PREFIX}$name"
+	dev="${OVPN_DEV_PREFIX}$name"
+	out="/etc/openvpn/$name.conf"
+	mkdir -p /etc/openvpn
+
+	# Force our tun name, ignore pushed routes, drop options that fight procd.
+	{
+		printf 'dev %s\n' "$dev"
+		printf 'route-nopull\n'
+		awk '
+		{
+			sub(/\r$/, "")
+			l = $0
+			sub(/^[ \t]+/, "", l)
+			if (l == "" || l ~ /^[#;]/) next
+			low = tolower(l)
+			if (low ~ /^(dev|dev-type|route|route-ipv6|redirect-gateway|redirect-private|block-outside-dns|route-nopull|status|daemon|user|group|cd|chroot|writepid|log|log-append|syslog|up|down)[ \t]/) next
+			if (low ~ /^(dev|dev-type|route-nopull|daemon)$/) next
+			print $0
+		}' "$UPLOAD"
+	} > "$out"
+
+	if ! grep -qiE '^[ \t]*(remote[ \t]|<connection>)' "$out"; then
+		rm -f "$out"
+		fail "No remote server found in the OpenVPN config."
+	fi
+	chmod 600 "$out"
+
+	uci -q delete "openvpn.$name"
+	uci set "openvpn.$name=openvpn"
+	uci set "openvpn.$name.enabled=1"
+	uci set "openvpn.$name.config=$out"
+	uci -q commit openvpn
+
+	uci -q delete "network.$netif"
+	uci set "network.$netif=interface"
+	uci set "network.$netif.proto=none"
+	uci set "network.$netif.device=$dev"
+	uci set "network.$netif.auto=1"
+	uci -q commit network
+
+	uci -q delete "vpnhub.$name"
+	uci set "vpnhub.$name=tunnel"
+	uci set "vpnhub.$name.type=openvpn"
+	uci set "vpnhub.$name.interface=$netif"
+	uci set "vpnhub.$name.dev=$dev"
+	uci set "vpnhub.$name.dns=$DEFAULT_DNS"
+	uci set "vpnhub.$name.enabled=1"
+	set_tunnel_meta "$name" "${2:-}" "${3:-}" "${4:-}"
+	set_tunnel_uplink "$name" "${5:-}"
+	uci -q commit vpnhub
+
+	: > "$BACKEND_TMP.openvpn_reload"
+	schedule_apply
+	log "tunnel added: $name (openvpn)"
+	printf '{"ok":true,"name":"%s","type":"openvpn","interface":"%s"}\n' \
+		"$(json_escape "$name")" "$(json_escape "$netif")"
+}
+
+cmd_tunnel_add() {
+	local type name label desc country uplink raw_up
+	type="${1:-}"
+	name=$(printf '%s' "${2:-}" | tr 'A-Z' 'a-z')
+	label="${3:-}"
+	desc="${4:-}"
+	country="${5:-}"
+	raw_up="${6:-}"
+	uplink=$(sanitize_uplink "$raw_up")
+	valid_name "$name" || fail "Name must be 1 to 8 letters, numbers or _."
+	if [ -n "$raw_up" ] && [ -z "$uplink" ]; then
+		fail "Bad network adapter name."
+	fi
+	if [ -n "$uplink" ] && ! valid_uplink "$uplink"; then
+		fail "Network adapter '$uplink' was not found."
+	fi
+	log "tunnel-add: type='$type' name='$name' uplink='$uplink'"
+	case "$type" in
+		wireguard) add_wireguard "$name" "$label" "$desc" "$country" "$uplink" ;;
+		openvpn) add_openvpn "$name" "$label" "$desc" "$country" "$uplink" ;;
+		*) fail "Unknown VPN type: $type" ;;
+	esac
+}
+
+cmd_tunnel_update() {
+	local name raw_up uplink old_up
+	name="${1:-}"
+	tunnel_exists "$name" || fail "No such VPN: $name"
+	raw_up="${5:-}"
+	uplink=$(sanitize_uplink "$raw_up")
+	if [ -n "$raw_up" ] && [ -z "$uplink" ]; then
+		fail "Bad network adapter name."
+	fi
+	if [ -n "$uplink" ] && ! valid_uplink "$uplink"; then
+		fail "Network adapter '$uplink' was not found."
+	fi
+	old_up=$(uci -q get "vpnhub.$name.uplink" 2>/dev/null)
+	set_tunnel_meta "$name" "${2:-}" "${3:-}" "${4:-}"
+	set_tunnel_uplink "$name" "$uplink"
+	uci -q commit vpnhub
+	# Only touch routing when the uplink changed; text edits are instant.
+	if [ "$old_up" != "$uplink" ]; then
+		schedule_apply
+	fi
+	printf '{"ok":true}\n'
+}
+
+cmd_tunnel_enable() {
+	local name on iface type psec
+	name="${1:-}"
+	on="${2:-1}"
+	[ "$on" = "0" ] || on=1
+	tunnel_exists "$name" || fail "No such VPN: $name"
+	iface=$(uci -q get "vpnhub.$name.interface" 2>/dev/null)
+	type=$(uci -q get "vpnhub.$name.type" 2>/dev/null)
+	if [ "$type" = "wireguard" ] && [ -z "$iface" ]; then
+		fail "The VPN has no interface."
+	fi
+	uci set "vpnhub.$name.enabled=$on"
+	uci -q commit vpnhub
+	case "$type" in
+		wireguard)
+			if [ "$on" = "1" ]; then
+				uci -q delete "network.$iface.disabled"
+				for psec in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.]*\)=wireguard_$iface$/\1/p"); do
+					uci -q delete "network.$psec.disabled"
+				done
+			else
+				uci set "network.$iface.disabled=1"
+				for psec in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.]*\)=wireguard_$iface$/\1/p"); do
+					uci set "network.$psec.disabled=1"
+				done
+			fi
+			uci -q commit network
+			;;
+		openvpn)
+			uci set "openvpn.$name.enabled=$on"
+			uci -q commit openvpn
+			: > "$BACKEND_TMP.openvpn_reload"
+			;;
+	esac
+	# Make sure a paused WireGuard interface is gone until it is enabled again.
+	if [ "$type" = "wireguard" ] && [ "$on" = "0" ] && [ -x /sbin/ifdown ]; then
+		ifdown "$iface" >/dev/null 2>&1 || true
+	fi
+	schedule_apply
+	printf '{"ok":true}\n'
+}
+
+cmd_tunnel_delete() {
+	local name iface type rsec p
+	name="${1:-}"
+	tunnel_exists "$name" || fail "No such VPN: $name"
+	iface=$(uci -q get "vpnhub.$name.interface" 2>/dev/null)
+	type=$(uci -q get "vpnhub.$name.type" 2>/dev/null)
+
+	for rsec in $(rule_list); do
+		[ "$(uci -q get "vpnhub.$rsec.tunnel" 2>/dev/null)" = "$name" ] && uci -q delete "vpnhub.$rsec"
+	done
+	if [ "$(uci -q get vpnhub.config.default_tunnel 2>/dev/null)" = "$name" ]; then
+		uci set vpnhub.config.default_tunnel=''
+	fi
+	uci -q delete "vpnhub.$name"
+	uci -q commit vpnhub
+
+	case "$type" in
+		wireguard)
+			for p in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.]*\)=wireguard_$iface\$/\1/p"); do
+				uci -q delete "network.$p"
+			done
+			uci -q delete "network.$iface"
+			uci -q commit network
+			;;
+		openvpn)
+			uci -q delete "openvpn.$name"
+			uci -q delete "network.$iface"
+			uci -q commit openvpn
+			uci -q commit network
+			rm -f "/etc/openvpn/$name.conf" "/var/run/openvpn.$name.status"
+			: > "$BACKEND_TMP.openvpn_reload"
+			;;
+	esac
+
+	schedule_apply
+	printf '{"ok":true}\n'
+}
+
+# ---------------------------------------------------------------------------
+# rule-set / default-set / uplink priority
+# ---------------------------------------------------------------------------
+cmd_rule_set() {
+	local mac want ip host sec
+	log "rule-set request: mac='${1:-}' tunnel='${2:-}'"
+	mac=$(mac_norm "${1:-}")
+	want="${2:-}"
+	[ ${#mac} -eq 12 ] || fail "Bad MAC address."
+	build_devices
+	ip=$(ip_for_mac "$mac")
+	host=$(host_for_mac "$mac")
+
+	if [ -z "$want" ] || [ "$want" = "default" ]; then
+		uci -q delete "vpnhub.$(mac_sec "$mac")"
+		uci -q commit vpnhub
+	else
+		if [ "$want" != "direct" ]; then
+			tunnel_exists "$want" || fail "No such VPN: $want"
+		fi
+		# Keep the device IP fixed so its routing rule keeps working.
+		[ -n "$ip" ] && ensure_static_lease "$mac" "$ip" "$host"
+		sec=$(mac_sec "$mac")
+		uci set "vpnhub.$sec=rule"
+		uci set "vpnhub.$sec.mac=$(mac_pretty "$mac")"
+		uci set "vpnhub.$sec.tunnel=$want"
+		uci -q commit vpnhub
+	fi
+
+	apply_all
+	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1
+	printf '{"ok":true}\n'
+}
+
+cmd_default_set() {
+	local tun
+	tun="${1:-}"
+	[ "$tun" = "direct" ] && tun=""
+	if [ -n "$tun" ]; then
+		tunnel_exists "$tun" || fail "No such VPN: $tun"
+	fi
+	uci set vpnhub.config.default_tunnel="$tun"
+	uci -q commit vpnhub
+	apply_all
+	printf '{"ok":true}\n'
+}
+
+cmd_killswitch_set() {
+	local val
+	val="${1:-0}"
+	[ "$val" = "1" ] || val=0
+	uci set vpnhub.config.strict_killswitch="$val"
+	uci -q commit vpnhub
+	apply_all
+	printf '{"ok":true}\n'
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+	status) cmd_status ;;
+	tunnel-add) shift; cmd_tunnel_add "$@" ;;
+	tunnel-update) shift; cmd_tunnel_update "$@" ;;
+	tunnel-enable) shift; cmd_tunnel_enable "$@" ;;
+	tunnel-delete) shift; cmd_tunnel_delete "$@" ;;
+	rule-set) shift; cmd_rule_set "$@" ;;
+	default-set) shift; cmd_default_set "$@" ;;
+	killswitch-set) shift; cmd_killswitch_set "$@" ;;
+	apply) apply_all network; printf '{"ok":true}\n' ;;
+	*)
+		printf '{"ok":false,"error":"unknown command: %s"}\n' "$(json_escape "$cmd")"
+		exit 1
+		;;
+esac

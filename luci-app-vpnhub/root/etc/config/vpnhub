@@ -1,0 +1,15 @@
+config vpnhub 'config'
+	option enabled '1'
+	option default_tunnel ''
+	option strict_killswitch '0'
+
+# config tunnel 'wgname'
+# 	option type 'wireguard'        # wireguard | openvpn
+# 	option interface 'vpwg_wgname' # OpenWrt network interface (PBR target)
+# 	option dev 'vpwg_wgname'       # Linux device name
+# 	option dns '10.255.255.2'      # DNS server used through this tunnel
+# 	option enabled '1'
+
+# config rule 'r_aabbccddeeff'
+# 	option mac 'aa:bb:cc:dd:ee:ff'
+# 	option tunnel 'wgname'         # tunnel name, or 'direct'

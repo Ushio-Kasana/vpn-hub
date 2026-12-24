@@ -1,0 +1,16 @@
+#!/bin/sh /etc/rc.common
+# Re-apply VPN Hub firewall, PBR rules and traffic counters at boot.
+
+START=99
+
+start() {
+	[ -x /usr/libexec/vpnhub ] && /usr/libexec/vpnhub apply >/dev/null 2>&1
+}
+
+reload() {
+	start
+}
+
+boot() {
+	start
+}
