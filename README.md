@@ -10,6 +10,8 @@ A simple LuCI app for OpenWrt. One page for VPNs.
 
 App name: **VPN Hub**. Package name: `luci-app-vpnhub`.
 
+![VPN Hub page in LuCI](docs/screenshot.png)
+
 ## Status
 
 `v0.2` — add VPNs, route devices, live counters. Uplink priority and stealth
