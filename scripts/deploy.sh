@@ -13,7 +13,7 @@ if [ -z "$ROUTER" ]; then
 	exit 1
 fi
 
-BUILD="2026-12-24.6"
+BUILD="2026-12-25.4"
 BASE="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$BASE/luci-app-vpnhub/root"
 
@@ -34,7 +34,7 @@ if ! ssh $SSH_OPTS "$ROUTER" '[ -f /etc/config/vpnhub ]'; then
 fi
 
 # shellcheck disable=SC2086
-ssh $SSH_OPTS "$ROUTER" "chmod +x /usr/libexec/vpnhub /etc/init.d/vpnhub; /etc/init.d/vpnhub enable 2>/dev/null; rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*; /etc/init.d/rpcd restart; if grep -q '$BUILD' /usr/libexec/vpnhub && grep -q '$BUILD' /www/luci-static/resources/view/vpnhub/overview.js; then echo \"Router files updated (build $BUILD).\"; else echo \"ERROR: router files are not the new build.\"; exit 1; fi; echo \"VPN Hub deployed. Log out, log in again, then hard-refresh the page.\""
+ssh $SSH_OPTS "$ROUTER" "chmod +x /usr/libexec/vpnhub /etc/init.d/vpnhub /www/vpnhub-simple/cgi-bin/vpnhub; /etc/init.d/vpnhub enable 2>/dev/null; rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/*; /etc/init.d/rpcd restart; if grep -q '$BUILD' /usr/libexec/vpnhub && grep -q '$BUILD' /www/luci-static/resources/view/vpnhub/overview.js; then echo \"Router files updated (build $BUILD).\"; else echo \"ERROR: router files are not the new build.\"; exit 1; fi; echo \"VPN Hub deployed. Log out, log in again, then hard-refresh the page.\""
 
 # shellcheck disable=SC2086
 ssh $SSH_OPTS -O exit "$ROUTER" 2>/dev/null || true

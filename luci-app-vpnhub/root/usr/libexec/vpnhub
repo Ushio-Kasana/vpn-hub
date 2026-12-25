@@ -1,5 +1,5 @@
 #!/bin/sh
-# VPN Hub backend (v0.2, build 2026-12-24.6).
+# VPN Hub backend (v0.2, build 2026-12-25.4).
 # Called by the LuCI page: /usr/libexec/vpnhub <command> [args]
 # Output is JSON. See PLAN.md for the API.
 
@@ -7,6 +7,7 @@ set -u
 
 BACKEND_TMP="/tmp/vpnhub"
 UPLOAD="/tmp/vpnhub-upload"
+SIMPLE_STATE="$BACKEND_TMP.simple.state"
 WG_PREFIX="vpwg_"
 OVPN_NET_PREFIX="vpov_"
 OVPN_DEV_PREFIX="tunvp_"
@@ -31,6 +32,14 @@ valid_name() {
 		''|*[!a-z0-9_]*) return 1 ;;
 	esac
 	[ ${#1} -ge 1 ] && [ ${#1} -le 8 ]
+}
+
+valid_port() {
+	case "${1:-}" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ ${#1} -le 5 ] || return 1
+	[ "$1" -ge 1 ] && [ "$1" -le 65535 ]
 }
 
 # aa:bb:.. -> aabb..
@@ -273,7 +282,7 @@ apply_uplink_routes() {
 # status
 # ---------------------------------------------------------------------------
 cmd_status() {
-	local def killswitch sep line dev gw metric t type iface dns enabled up rx tx ep mac ip host rule via down label desc country uplink
+	local def killswitch sep line dev gw metric t type iface dns enabled up rx tx ep mac ip host rule via down label desc country uplink simple_on simple_port
 	build_devices
 	ensure_counters
 	read_counters
@@ -281,9 +290,13 @@ cmd_status() {
 	def=$(uci -q get vpnhub.config.default_tunnel 2>/dev/null)
 	killswitch=$(uci -q get vpnhub.config.strict_killswitch 2>/dev/null)
 	[ "$killswitch" = "1" ] || killswitch=0
+	simple_on=$(uci -q get vpnhub.config.simple_enabled 2>/dev/null)
+	[ "$simple_on" = "1" ] || simple_on=0
+	simple_port=$(uci -q get vpnhub.config.simple_port 2>/dev/null)
+	valid_port "$simple_port" || simple_port=8088
 
-	printf '{"default_tunnel":"%s","strict_killswitch":%s,"uplinks":[' \
-		"$(json_escape "$def")" "$killswitch"
+	printf '{"default_tunnel":"%s","strict_killswitch":%s,"simple_enabled":%s,"simple_port":"%s","uplinks":[' \
+		"$(json_escape "$def")" "$killswitch" "$simple_on" "$(json_escape "$simple_port")"
 
 	ip -4 route show default 2>/dev/null | {
 		sep=""
@@ -1036,9 +1049,282 @@ cmd_killswitch_set() {
 	printf '{"ok":true}\n'
 }
 
+# ---------------------------------------------------------------------------
+# simple page: status, connect, revert, server settings
+# ---------------------------------------------------------------------------
+
+cmd_quick_status() {
+	local sep t type enabled up label desc country def rule via mac ip host m old tun
+	build_devices
+	def=$(uci -q get vpnhub.config.default_tunnel 2>/dev/null)
+	printf '{"ok":true,"tunnels":['
+	sep=""
+	for t in $(tunnel_list); do
+		type=$(uci -q get "vpnhub.$t.type" 2>/dev/null)
+		label=$(uci -q get "vpnhub.$t.label" 2>/dev/null)
+		desc=$(uci -q get "vpnhub.$t.description" 2>/dev/null)
+		country=$(uci -q get "vpnhub.$t.country" 2>/dev/null)
+		enabled=$(uci -q get "vpnhub.$t.enabled" 2>/dev/null)
+		[ "$enabled" = "0" ] || enabled=1
+		up=false
+		if [ "$enabled" = "1" ]; then
+			case "$type" in
+				wireguard)
+					[ -n "$(uci -q get "vpnhub.$t.dev" 2>/dev/null)" ] && wg_tunnel_up "$(uci -q get "vpnhub.$t.dev" 2>/dev/null)" && up=true
+					;;
+				openvpn)
+					[ -n "$(uci -q get "vpnhub.$t.dev" 2>/dev/null)" ] && [ -e "/sys/class/net/$(uci -q get "vpnhub.$t.dev" 2>/dev/null)" ] && up=true
+					;;
+			esac
+		fi
+		printf '%s{"name":"%s","label":"%s","description":"%s","country":"%s","type":"%s","enabled":%s,"up":%s}' \
+			"$sep" "$(json_escape "$t")" "$(json_escape "$label")" "$(json_escape "$desc")" \
+			"$(json_escape "$country")" "$(json_escape "$type")" "$enabled" "$up"
+		sep=","
+	done
+	printf '],"devices":['
+	sep=""
+	while read -r mac ip host; do
+		[ -n "$mac" ] || continue
+		rule=$(uci -q get "vpnhub.$(mac_sec "$mac").tunnel" 2>/dev/null)
+		if [ -n "$rule" ] && [ "$rule" != "direct" ] && ! tunnel_enabled "$rule"; then
+			rule=""
+		fi
+		if [ -n "$rule" ]; then
+			via="$rule"
+		elif [ -n "$def" ]; then
+			via="$def"
+		else
+			via="direct"
+		fi
+		printf '%s{"mac":"%s","ip":"%s","hostname":"%s","via":"%s"}' \
+			"$sep" "$(json_escape "$(mac_pretty "$mac")")" "$(json_escape "$ip")" \
+			"$(json_escape "$host")" "$(json_escape "$via")"
+		sep=","
+	done < "$BACKEND_TMP.devices"
+	printf ']'
+	if [ -s "$SIMPLE_STATE" ]; then
+		tun=$(sed -n 's/^[^|]*|[^|]*|\([^|]*\).*/\1/p' "$SIMPLE_STATE" 2>/dev/null | head -n 1)
+		printf ',"state":{"active":true,"tunnel":"%s","macs":[' "$(json_escape "$tun")"
+		sep=""
+		while IFS='|' read -r m old tun; do
+			[ -n "$m" ] || continue
+			printf '%s"%s"' "$sep" "$(json_escape "$(mac_pretty "$m")")"
+			sep=","
+		done < "$SIMPLE_STATE"
+		printf ']}'
+	else
+		printf ',"state":{"active":false,"tunnel":"","macs":[]}'
+	fi
+	printf '}\n'
+}
+
+cmd_quick_connect() {
+	local tun m sec ip host tmp sm so stun tm old skip targets count
+	tun="${1:-}"
+	shift
+	tunnel_exists "$tun" || fail "No such VPN: $tun"
+	tunnel_enabled "$tun" || fail "This VPN is paused. Enable it in VPN Hub first."
+	[ $# -ge 1 ] || fail "Pick at least one device."
+	build_devices
+
+	targets=""
+	for m in "$@"; do
+		m=$(mac_norm "$m")
+		[ ${#m} -eq 12 ] || fail "Bad device address."
+		ip=$(ip_for_mac "$m")
+		[ -n "$ip" ] || fail "A chosen device is not on the network now."
+		case " $targets " in *" $m "*) ;; *) targets="$targets $m" ;; esac
+	done
+	targets=${targets# }
+
+	tmp="$SIMPLE_STATE.new"
+	: > "$tmp"
+	# Keep earlier swaps for devices that are not in this request.
+	if [ -r "$SIMPLE_STATE" ]; then
+		while IFS='|' read -r sm so stun; do
+			[ -n "$sm" ] || continue
+			skip=0
+			for tm in $targets; do
+				[ "$sm" = "$tm" ] && skip=1
+			done
+			[ "$skip" = "1" ] || printf '%s|%s|%s\n' "$sm" "$so" "$stun" >> "$tmp"
+		done < "$SIMPLE_STATE"
+	fi
+
+	count=0
+	for tm in $targets; do
+		ip=$(ip_for_mac "$tm")
+		host=$(host_for_mac "$tm")
+		# Remember the device's rule from before the first swap, for Revert.
+		if awk -F'|' -v m="$tm" '$1 == m { f = 1 } END { exit !f }' "$SIMPLE_STATE" 2>/dev/null; then
+			old=$(awk -F'|' -v m="$tm" '$1 == m { print $2; exit }' "$SIMPLE_STATE")
+		else
+			old=$(uci -q get "vpnhub.$(mac_sec "$tm").tunnel" 2>/dev/null)
+			if [ -n "$old" ] && [ "$old" != "direct" ] && ! tunnel_exists "$old"; then
+				old=""
+			fi
+		fi
+		ensure_static_lease "$tm" "$ip" "$host"
+		sec=$(mac_sec "$tm")
+		uci set "vpnhub.$sec=rule"
+		uci set "vpnhub.$sec.mac=$(mac_pretty "$tm")"
+		uci set "vpnhub.$sec.tunnel=$tun"
+		printf '%s|%s|%s\n' "$tm" "$old" "$tun" >> "$tmp"
+		count=$((count + 1))
+	done
+	uci -q commit vpnhub
+	mv "$tmp" "$SIMPLE_STATE"
+	log "quick-connect: tunnel='$tun' count=$count"
+	apply_all
+	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1
+	printf '{"ok":true,"tunnel":"%s","count":%s}\n' "$(json_escape "$tun")" "$count"
+}
+
+cmd_quick_revert() {
+	local m old tun sec ip host tmp sm so stun sel found has_state
+	if [ $# -gt 0 ]; then
+		# Revert only the chosen devices (from the Review devices screen).
+		build_devices
+		sel=""
+		for m in "$@"; do
+			m=$(mac_norm "$m")
+			[ ${#m} -eq 12 ] || fail "Bad device address."
+			case " $sel " in *" $m "*) ;; *) sel="$sel $m" ;; esac
+		done
+		# Keep state lines for devices that stay swapped.
+		tmp="$SIMPLE_STATE.keep"
+		: > "$tmp"
+		if [ -r "$SIMPLE_STATE" ]; then
+			while IFS='|' read -r sm so stun; do
+				[ -n "$sm" ] || continue
+				found=0
+				for m in $sel; do
+					[ "$sm" = "$m" ] && found=1
+				done
+				[ "$found" = "1" ] || printf '%s|%s|%s\n' "$sm" "$so" "$stun" >> "$tmp"
+			done < "$SIMPLE_STATE"
+		fi
+		for m in $sel; do
+			has_state=0
+			old=""
+			if [ -r "$SIMPLE_STATE" ] && awk -F'|' -v m="$m" '$1 == m { f = 1 } END { exit !f }' "$SIMPLE_STATE" 2>/dev/null; then
+				has_state=1
+				old=$(awk -F'|' -v m="$m" '$1 == m { print $2; exit }' "$SIMPLE_STATE")
+			fi
+			sec=$(mac_sec "$m")
+			if [ "$has_state" = "0" ]; then
+				# No swap was recorded: take it off the VPN and send it direct.
+				old="direct"
+			elif [ -n "$old" ] && [ "$old" != "direct" ] && ! tunnel_exists "$old"; then
+				old="direct"
+			fi
+			if [ -z "$old" ]; then
+				uci -q delete "vpnhub.$sec"
+			else
+				ip=$(ip_for_mac "$m")
+				host=$(host_for_mac "$m")
+				[ -n "$ip" ] && ensure_static_lease "$m" "$ip" "$host"
+				uci set "vpnhub.$sec=rule"
+				uci set "vpnhub.$sec.mac=$(mac_pretty "$m")"
+				uci set "vpnhub.$sec.tunnel=$old"
+			fi
+		done
+		if [ -s "$tmp" ]; then
+			mv "$tmp" "$SIMPLE_STATE"
+		else
+			rm -f "$tmp" "$SIMPLE_STATE"
+		fi
+		uci -q commit vpnhub
+		log "quick-revert devices:$sel"
+		apply_all
+		[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1
+		printf '{"ok":true}\n'
+		return 0
+	fi
+	if [ ! -s "$SIMPLE_STATE" ]; then
+		printf '{"ok":true}\n'
+		return 0
+	fi
+	build_devices
+	while IFS='|' read -r m old tun; do
+		[ -n "$m" ] || continue
+		[ ${#m} -eq 12 ] || continue
+		sec=$(mac_sec "$m")
+		if [ -z "$old" ]; then
+			uci -q delete "vpnhub.$sec"
+		elif [ "$old" = "direct" ] || tunnel_exists "$old"; then
+			if [ "$old" != "direct" ]; then
+				ip=$(ip_for_mac "$m")
+				host=$(host_for_mac "$m")
+				[ -n "$ip" ] && ensure_static_lease "$m" "$ip" "$host"
+			fi
+			uci set "vpnhub.$sec=rule"
+			uci set "vpnhub.$sec.mac=$(mac_pretty "$m")"
+			uci set "vpnhub.$sec.tunnel=$old"
+		else
+			uci -q delete "vpnhub.$sec"
+		fi
+	done < "$SIMPLE_STATE"
+	uci -q commit vpnhub
+	rm -f "$SIMPLE_STATE"
+	log "quick-revert"
+	apply_all
+	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1
+	printf '{"ok":true}\n'
+}
+
+cmd_simple_config() {
+	local en port other_sec op osec
+	en="${1:-0}"
+	[ "$en" = "1" ] || en=0
+	port="${2:-}"
+
+	if [ "$en" = "1" ]; then
+		valid_port "$port" || fail "Port must be a number from 1 to 65535."
+		for other_sec in $(uci -q show uhttpd 2>/dev/null | sed -n 's/^uhttpd\.\([^.]*\)=uhttpd$/\1/p'); do
+			[ "$other_sec" = "vpnhub" ] && continue
+			for op in $(uci -q show uhttpd 2>/dev/null | sed -n "s/^uhttpd\.$other_sec\.listen_http=//p" | tr -d "'"); do
+				osec=${op##*:}
+				[ "$osec" = "$port" ] && fail "Port $port is already used by the router web server. Pick another port."
+			done
+		done
+		uci set vpnhub.config.simple_enabled='1'
+		uci set vpnhub.config.simple_port="$port"
+		uci -q commit vpnhub
+
+		uci -q delete uhttpd.vpnhub
+		uci set uhttpd.vpnhub=uhttpd
+		uci set uhttpd.vpnhub.listen_http="0.0.0.0:$port"
+		uci set uhttpd.vpnhub.home='/www/vpnhub-simple'
+		uci set uhttpd.vpnhub.cgi_prefix='/cgi-bin'
+		uci set uhttpd.vpnhub.index_page='index.html'
+		uci set uhttpd.vpnhub.no_dirlists='1'
+		uci set uhttpd.vpnhub.rfc1918_filter='0'
+		uci -q commit uhttpd
+	else
+		uci set vpnhub.config.simple_enabled='0'
+		if valid_port "$port"; then
+			uci set vpnhub.config.simple_port="$port"
+		fi
+		uci -q commit vpnhub
+		uci -q delete uhttpd.vpnhub
+		uci -q commit uhttpd
+	fi
+
+	# Restart uhttpd after this reply so the admin page gets the answer first.
+	( sleep 1; [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd restart >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+	log "simple-config: enabled=$en port=$port"
+	printf '{"ok":true,"enabled":%s,"port":"%s"}\n' "$en" "$(json_escape "$port")"
+}
+
 cmd="${1:-status}"
 case "$cmd" in
 	status) cmd_status ;;
+	quick-status) cmd_quick_status ;;
+	quick-connect) shift; cmd_quick_connect "$@" ;;
+	quick-revert) shift; cmd_quick_revert "$@" ;;
+	simple-config) shift; cmd_simple_config "$@" ;;
 	tunnel-add) shift; cmd_tunnel_add "$@" ;;
 	tunnel-update) shift; cmd_tunnel_update "$@" ;;
 	tunnel-enable) shift; cmd_tunnel_enable "$@" ;;

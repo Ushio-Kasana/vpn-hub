@@ -2,6 +2,8 @@ config vpnhub 'config'
 	option enabled '1'
 	option default_tunnel ''
 	option strict_killswitch '0'
+	option simple_enabled '0'
+	option simple_port '8088'
 
 # config tunnel 'wgname'
 # 	option type 'wireguard'        # wireguard | openvpn

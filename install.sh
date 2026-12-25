@@ -95,7 +95,7 @@ say "Installing files..."
 if [ ! -f /etc/config/vpnhub ]; then
 	cp "$ROOT/etc/config/vpnhub" /etc/config/vpnhub || die "Could not write /etc/config/vpnhub."
 fi
-chmod +x /usr/libexec/vpnhub /etc/init.d/vpnhub
+chmod +x /usr/libexec/vpnhub /etc/init.d/vpnhub /www/vpnhub-simple/cgi-bin/vpnhub
 /etc/init.d/vpnhub enable 2>/dev/null || true
 rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null
 [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd restart

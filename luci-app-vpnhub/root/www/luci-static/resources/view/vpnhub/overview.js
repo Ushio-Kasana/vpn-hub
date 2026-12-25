@@ -6,7 +6,7 @@
 var BACKEND = '/usr/libexec/vpnhub';
 var UPLOAD = '/tmp/vpnhub-upload';
 var POLL_MS = 2500;
-var BUILD = '2026-12-24.6';
+var BUILD = '2026-12-25.4';
 
 var CSS = ''
 	+ '.vpnhub h2 { margin-bottom: .2em }'
@@ -824,6 +824,69 @@ return view.extend({
 						E('th', { 'class': 'th' }, [ _('State') ])
 					])
 				].concat(upRows)) : E('p', [ E('em', [ _('No default route found.') ]) ])
+			));
+
+			// --- simple page: separate page for phones and TVs on its own port ---
+			var simpleOn = st.simple_enabled === 1 || st.simple_enabled === '1';
+			var simplePort = String(st.simple_port || '8088');
+			var simpleCheck = E('input', {
+				type: 'checkbox',
+				checked: simpleOn ? 'checked' : null
+			});
+			var simplePortIn = E('input', {
+				'class': 'cbi-input-text', type: 'number', min: 1, max: 65535,
+				value: simplePort, style: 'width:7em'
+			});
+			var simpleUrlEl = E('div', { 'class': 'vpnhub-muted', style: 'margin-top:.4em' }, [
+				simpleOn
+					? _('Open on your TV or phone') + ': http://' + (window.location.hostname || 'router') + ':' + simplePort + '/'
+					: _('The simple page is off.')
+			]);
+			var simpleErr = E('p', { 'class': 'vpnhub-error' });
+			var simpleSaveBtn = E('button', { 'class': 'cbi-button cbi-button-positive' }, [ _('Save') ]);
+			simpleSaveBtn.addEventListener('click', function() {
+				var on = simpleCheck.checked;
+				var port = String(simplePortIn.value || '').trim();
+				if (!/^[0-9]{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+					simpleErr.textContent = _('Port must be a number from 1 to 65535.');
+					return;
+				}
+				simpleErr.textContent = '';
+				simpleSaveBtn.disabled = true;
+				setNote(_('Saving the simple page settings') + ' ...');
+				backend([ 'simple-config', on ? '1' : '0', port ]).then(function() {
+					return refresh();
+				}).then(function() {
+					setNote(_('Simple page settings saved. The router web server restarts in a second.'));
+				}).catch(function(e) {
+					simpleSaveBtn.disabled = false;
+					simpleErr.textContent = (e && e.message) ? e.message : String(e);
+					setNote('');
+				});
+			});
+			root.appendChild(card(
+				_('Simple page'),
+				_('A separate simple page for phones and TVs. No password. Pick a VPN, pick devices, then Connect. It opens on its own port.'),
+				E('div', {}, [
+					E('div', { 'class': 'cbi-value' }, [
+						E('label', { 'class': 'cbi-value-title' }, [ _('Enable') ]),
+						E('div', { 'class': 'cbi-value-field' }, [
+							E('label', { style: 'cursor:pointer' }, [
+								simpleCheck, ' ', E('strong', [ _('Show the simple page') ])
+							])
+						])
+					]),
+					E('div', { 'class': 'cbi-value' }, [
+						E('label', { 'class': 'cbi-value-title' }, [ _('Port') ]),
+						E('div', { 'class': 'cbi-value-field' }, [
+							simplePortIn,
+							E('div', { 'class': 'cbi-value-description' }, [ _('For example 8088. Do not use the LuCI port (usually 80 or 443).') ])
+						])
+					]),
+					simpleUrlEl,
+					simpleErr,
+					E('div', { 'class': 'right' }, [ simpleSaveBtn ])
+				])
 			));
 
 			root.appendChild(E('p', { 'class': 'vpnhub-muted', style: 'margin-top:1em' }, [ 'VPN Hub build ' + BUILD ]));

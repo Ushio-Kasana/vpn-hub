@@ -1,0 +1,54 @@
+#!/bin/sh
+# CGI bridge for the VPN Hub simple page.
+# Only runs the safe quick-* commands of /usr/libexec/vpnhub.
+
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n\r\n'
+
+QS="${QUERY_STRING:-}"
+act=""
+tunnel=""
+
+set -- "$QS"
+OLD_IFS="$IFS"
+IFS='&'
+set -- $QS
+IFS="$OLD_IFS"
+macs=""
+for part in "$@"; do
+	key=${part%%=*}
+	val=${part#*=}
+	[ "$key" = "$part" ] && val=""
+	case "$key" in
+		action) act="$val" ;;
+		tunnel) tunnel="$val" ;;
+		mac)
+			# Keep only six bytes of hex; the backend checks the length too.
+			val=$(printf '%s' "$val" | tr -cd '0-9a-fA-F')
+			[ -n "$val" ] && macs="$macs $val"
+			;;
+	esac
+done
+
+case "$act" in
+	status)
+		/usr/libexec/vpnhub quick-status
+		;;
+	connect)
+		[ -n "$tunnel" ] || { printf '{"ok":false,"error":"Pick a VPN first."}\n'; exit 0; }
+		[ -n "$macs" ] || { printf '{"ok":false,"error":"Pick at least one device."}\n'; exit 0; }
+		# shellcheck disable=SC2086
+		/usr/libexec/vpnhub quick-connect "$tunnel" $macs
+		;;
+	revert)
+		if [ -n "$macs" ]; then
+			# shellcheck disable=SC2086
+			/usr/libexec/vpnhub quick-revert $macs
+		else
+			/usr/libexec/vpnhub quick-revert
+		fi
+		;;
+	*)
+		printf '{"ok":false,"error":"Unknown action."}\n'
+		;;
+esac
