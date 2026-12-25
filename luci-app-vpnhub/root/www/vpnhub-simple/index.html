@@ -13,21 +13,33 @@
 		background: #10151d;
 		color: #eef2f7;
 		min-height: 100vh;
+		display: -webkit-box;
+		display: -webkit-flex;
 		display: flex;
+		-webkit-box-orient: vertical;
+		-webkit-flex-direction: column;
 		flex-direction: column;
+		-webkit-box-align: center;
+		-webkit-align-items: center;
 		align-items: center;
 	}
 	.wrap { width: 100%; max-width: 560px; padding: 24px 18px 40px; }
-	.top { display: flex; align-items: center; gap: 10px; margin-bottom: 26px; }
-	.logo { width: 36px; height: 36px; border-radius: 10px; background: linear-gradient(135deg, #3b82f6, #22c55e); display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff; font-size: 16px; }
+	.top { display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: center; -webkit-align-items: center; align-items: center; margin-bottom: 26px; }
+	.logo { width: 36px; height: 36px; margin-right: 10px; border-radius: 10px; background: #3b82f6; background: linear-gradient(135deg, #3b82f6, #22c55e); display: -webkit-box; display: -webkit-flex; display: flex; -webkit-box-align: center; -webkit-align-items: center; align-items: center; -webkit-box-pack: center; -webkit-justify-content: center; justify-content: center; font-weight: 800; color: #fff; font-size: 16px; }
 	.top h1 { font-size: 19px; font-weight: 700; margin: 0; letter-spacing: .2px; }
 	.top .sub { font-size: 12px; color: #8b97a8; margin-left: auto; }
-	h2 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; font-weight: 750; }
+	h2 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; font-weight: 700; }
 	.hint { color: #8b97a8; font-size: 15px; margin: 0 0 20px; line-height: 1.4; }
-	.list { display: flex; flex-direction: column; gap: 10px; }
+	.list { display: block; }
 	.btn {
-		display: flex; align-items: center; gap: 12px;
+		display: -webkit-box;
+		display: -webkit-flex;
+		display: flex;
+		-webkit-box-align: center;
+		-webkit-align-items: center;
+		align-items: center;
 		width: 100%; min-height: 64px;
+		margin: 0 0 10px;
 		padding: 12px 16px;
 		border: 1px solid #2a3444;
 		border-radius: 14px;
@@ -40,26 +52,30 @@
 	}
 	.btn:active { transform: scale(.985); }
 	.btn:hover { background: #1d2735; border-color: #3b4a60; }
-	.btn .flag { font-size: 28px; line-height: 1; width: 38px; text-align: center; flex: none; }
-	.btn .grow { flex: 1 1 auto; min-width: 0; }
-	.btn .name { font-weight: 650; overflow-wrap: anywhere; }
-	.btn .meta { font-size: 13px; color: #8b97a8; margin-top: 2px; overflow-wrap: anywhere; }
-	.btn .chev { color: #6b7789; font-size: 20px; flex: none; }
+	.btn .flag { font-size: 28px; line-height: 1; width: 38px; text-align: center; -webkit-flex: none; flex: none; }
+	.btn .grow { -webkit-box-flex: 1; -webkit-flex: 1 1 auto; flex: 1 1 auto; min-width: 0; margin-right: 8px; }
+	.btn .name { font-weight: 700; word-wrap: break-word; }
+	.btn .meta { font-size: 13px; color: #8b97a8; margin-top: 2px; word-wrap: break-word; }
+	.btn .chev { color: #6b7789; font-size: 20px; -webkit-flex: none; flex: none; }
 	.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
 	.dot.up { background: #22c55e; }
 	.dot.down { background: #ef4444; }
 	.device { cursor: pointer; }
 	.device .box {
-		width: 26px; height: 26px; border-radius: 7px; border: 2px solid #3b4a60;
-		display: flex; align-items: center; justify-content: center; flex: none;
+		width: 26px; height: 26px; margin-right: 12px; border-radius: 7px; border: 2px solid #3b4a60;
+		display: -webkit-box; display: -webkit-flex; display: flex;
+		-webkit-box-align: center; -webkit-align-items: center; align-items: center;
+		-webkit-box-pack: center; -webkit-justify-content: center; justify-content: center;
+		-webkit-flex: none; flex: none;
 		font-size: 16px; color: transparent; transition: all .12s;
 	}
 	.device.sel { border-color: #3b82f6; background: #16243b; }
 	.device.sel .box { background: #3b82f6; border-color: #3b82f6; color: #fff; }
-	.footer { margin-top: 22px; display: flex; flex-direction: column; gap: 10px; }
+	.footer { margin-top: 22px; }
+	.footer button { margin-bottom: 10px; }
 	.primary {
 		width: 100%; min-height: 58px; border: none; border-radius: 14px;
-		background: linear-gradient(135deg, #3b82f6, #2563eb);
+		background: #2563eb; background: linear-gradient(135deg, #3b82f6, #2563eb);
 		color: #fff; font-size: 18px; font-weight: 700; cursor: pointer;
 	}
 	.primary:disabled { opacity: .4; cursor: default; }
@@ -77,23 +93,30 @@
 	.center { text-align: center; padding-top: 34px; }
 	.big-icon {
 		width: 84px; height: 84px; border-radius: 50%; margin: 0 auto 20px;
-		display: flex; align-items: center; justify-content: center;
+		display: -webkit-box; display: -webkit-flex; display: flex;
+		-webkit-box-align: center; -webkit-align-items: center; align-items: center;
+		-webkit-box-pack: center; -webkit-justify-content: center; justify-content: center;
 		background: #163222; color: #22c55e; font-size: 42px; border: 2px solid #22c55e;
 	}
 	.big-icon.warn { background: #3a1f1f; color: #f87171; border-color: #ef4444; }
 	.spinner {
 		width: 64px; height: 64px; margin: 0 auto 22px; border-radius: 50%;
 		border: 5px solid #26303e; border-top-color: #3b82f6;
+		-webkit-animation: spin .9s linear infinite;
 		animation: spin .9s linear infinite;
 	}
+	@-webkit-keyframes spin { to { -webkit-transform: rotate(360deg); transform: rotate(360deg); } }
 	@keyframes spin { to { transform: rotate(360deg); } }
-	.done-list { margin: 20px 0 26px; display: flex; flex-direction: column; gap: 8px; }
+	.done-list { margin: 20px 0 26px; }
 	.done-row {
-		display: flex; align-items: center; gap: 10px;
+		display: -webkit-box; display: -webkit-flex; display: flex;
+		-webkit-box-align: center; -webkit-align-items: center; align-items: center;
+		margin-bottom: 8px;
 		padding: 12px 14px; border-radius: 12px; background: #18202b; border: 1px solid #2a3444;
 		font-size: 16px;
 	}
-	.done-row .ip { color: #8b97a8; font-size: 13px; margin-left: auto; }
+	.done-row span { margin-right: 8px; }
+	.done-row .ip { color: #8b97a8; font-size: 13px; margin-left: auto; margin-right: 0; }
 	.err { color: #fca5a5; font-size: 15px; margin-top: 14px; line-height: 1.4; }
 	.good { padding: 12px 14px; border-radius: 12px; background: #163222; border: 1px solid #22c55e; color: #bbf7d0; font-size: 15px; line-height: 1.4; margin-bottom: 14px; }
 	.empty { padding: 22px; border-radius: 14px; background: #18202b; border: 1px solid #2a3444; color: #c7d2e0; font-size: 15px; line-height: 1.5; }
@@ -131,7 +154,7 @@
 		MX: 'Mexico', PE: 'Peru'
 	};
 
-			var app = document.getElementById('app');
+	var app = document.getElementById('app');
 	var state = { status: null, pickedTunnel: '', pickedMacs: {}, reviewMacs: {} };
 
 	function el(tag, cls, text) {
@@ -141,9 +164,36 @@
 		return n;
 	}
 
+	function keys(obj) {
+		var out = [], k;
+		for (k in obj) {
+			if (Object.prototype.hasOwnProperty.call(obj, k)) out.push(k);
+		}
+		return out;
+	}
+
+	function hasClass(n, c) {
+		return (' ' + n.className + ' ').indexOf(' ' + c + ' ') >= 0;
+	}
+
+	function addClass(n, c) {
+		if (!hasClass(n, c)) n.className = (n.className ? n.className + ' ' : '') + c;
+	}
+
+	function removeClass(n, c) {
+		n.className = (' ' + n.className + ' ').replace(' ' + c + ' ', ' ').replace(/^\s+|\s+$/g, '');
+	}
+
+	function on(node, fn) {
+		if (node.addEventListener) node.addEventListener('click', fn);
+		else node.onclick = fn;
+	}
+
 	function flag(code) {
 		code = String(code || '').toUpperCase();
 		if (!/^[A-Z]{2}$/.test(code)) return '\uD83C\uDF10';
+		// Old TV browsers have no fromCodePoint and no flag glyphs: show the code.
+		if (!String.fromCodePoint) return code;
 		return String.fromCodePoint(0x1F1E6 + code.charCodeAt(0) - 65, 0x1F1E6 + code.charCodeAt(1) - 65);
 	}
 
@@ -170,30 +220,53 @@
 	function show(node) {
 		app.textContent = '';
 		app.appendChild(node);
-		window.scrollTo(0, 0);
+		if (window.scrollTo) window.scrollTo(0, 0);
 	}
 
-	function api(params) {
+	// XHR + callbacks only: old TV browsers have no fetch and no Promise.
+	function api(params, cb) {
 		var q = [];
 		for (var k in params) {
 			if (!Object.prototype.hasOwnProperty.call(params, k)) continue;
 			var v = params[k];
-			if (Array.isArray(v)) {
-				v.forEach(function(item) { q.push(encodeURIComponent(k) + '=' + encodeURIComponent(item)); });
+			if (Object.prototype.toString.call(v) === '[object Array]') {
+				for (var i = 0; i < v.length; i++) {
+					q.push(encodeURIComponent(k) + '=' + encodeURIComponent(v[i]));
+				}
 			} else {
 				q.push(encodeURIComponent(k) + '=' + encodeURIComponent(v));
 			}
 		}
-		return fetch(API + '?' + q.join('&'), { cache: 'no-store' }).then(function(res) {
-			return res.text();
-		}).then(function(text) {
+		var url = API + '?' + q.join('&') + '&_=' + new Date().getTime();
+		var xhr;
+		try {
+			xhr = new XMLHttpRequest();
+		} catch (e) {
+			cb(new Error('This browser cannot talk to the router.'));
+			return;
+		}
+		xhr.open('GET', url, true);
+		xhr.onreadystatechange = function() {
+			if (xhr.readyState !== 4) return;
+			var text = '';
+			try { text = xhr.responseText || ''; } catch (e) { text = ''; }
+			if (xhr.status && xhr.status !== 200) {
+				cb(new Error('The router did not answer. Try again.'));
+				return;
+			}
 			var out = null;
 			try { out = JSON.parse(text); } catch (e) { out = null; }
 			if (!out || out.ok === false) {
-				throw new Error((out && out.error) || 'The router did not answer. Try again.');
+				cb(new Error((out && out.error) || 'The router did not answer. Try again.'));
+				return;
 			}
-			return out;
-		});
+			cb(null, out);
+		};
+		try {
+			xhr.send(null);
+		} catch (e) {
+			cb(new Error('This browser cannot talk to the router.'));
+		}
 	}
 
 	function showLoading(text) {
@@ -210,7 +283,8 @@
 		box.appendChild(el('p', 'err', message));
 		var foot = el('div', 'footer');
 		var retryBtn = el('button', 'primary', 'Try again');
-		retryBtn.addEventListener('click', function() { retry(); });
+		retryBtn.type = 'button';
+		on(retryBtn, function() { retry(); });
 		foot.appendChild(retryBtn);
 		box.appendChild(foot);
 		show(box);
@@ -218,7 +292,8 @@
 
 	function load() {
 		showLoading('Loading');
-		api({ action: 'status' }).then(function(st) {
+		api({ action: 'status' }, function(err, st) {
+			if (err) { showError(err.message || String(err), load); return; }
 			state.status = st;
 			if (st.state && st.state.active) {
 				var tun = findTunnel(st.state.tunnel);
@@ -226,8 +301,6 @@
 			} else {
 				showCountries();
 			}
-		}).catch(function(e) {
-			showError(e.message || String(e), load);
 		});
 	}
 
@@ -246,9 +319,12 @@
 	}
 
 	function showCountries() {
-		var tunnels = ((state.status && state.status.tunnels) || []).filter(function(t) {
-			return !(t.enabled === 0 || t.enabled === false);
-		});
+		var all = (state.status && state.status.tunnels) || [];
+		var tunnels = [];
+		for (var i = 0; i < all.length; i++) {
+			var t0 = all[i];
+			if (!(t0.enabled === 0 || t0.enabled === false)) tunnels.push(t0);
+		}
 		tunnels.sort(function(a, b) {
 			var an = tunFullName(a).toLowerCase(), bn = tunFullName(b).toLowerCase();
 			return an < bn ? -1 : (an > bn ? 1 : 0);
@@ -263,10 +339,11 @@
 			frag.appendChild(empty);
 			var foot = el('div', 'footer');
 			var again = el('button', 'secondary', 'Refresh');
-			again.addEventListener('click', load);
+			again.type = 'button';
+			on(again, load);
 			var reviewBtnEmpty = el('button', 'secondary', 'Review devices');
 			reviewBtnEmpty.type = 'button';
-			reviewBtnEmpty.addEventListener('click', function() { showReview(''); });
+			on(reviewBtnEmpty, function() { showReview(''); });
 			foot.appendChild(again);
 			foot.appendChild(reviewBtnEmpty);
 			frag.appendChild(foot);
@@ -275,35 +352,37 @@
 		}
 
 		var list = el('div', 'list');
-		tunnels.forEach(function(t) {
-			var btn = el('button', 'btn');
-			btn.type = 'button';
-			btn.appendChild(el('span', 'flag', flag(t.country)));
-			var grow = el('span', 'grow');
-			grow.appendChild(el('div', 'name', tunFullName(t)));
-			var meta = el('div', 'meta');
-			var dot = el('span', 'dot ' + (t.up ? 'up' : 'down'));
-			meta.appendChild(dot);
-			meta.appendChild(document.createTextNode(t.up ? 'Connected' : 'Not connected yet'));
-			if (t.description) meta.appendChild(document.createTextNode(' \u00b7 ' + t.description));
-			grow.appendChild(meta);
-			btn.appendChild(grow);
-			btn.appendChild(el('span', 'chev', '\u203A'));
-			btn.addEventListener('click', function() {
-				state.pickedTunnel = t.name;
-				state.pickedMacs = {};
-				showDevices();
-			});
-			list.appendChild(btn);
-		});
+		for (var j = 0; j < tunnels.length; j++) {
+			(function(t) {
+				var btn = el('button', 'btn');
+				btn.type = 'button';
+				btn.appendChild(el('span', 'flag', flag(t.country)));
+				var grow = el('span', 'grow');
+				grow.appendChild(el('div', 'name', tunFullName(t)));
+				var meta = el('div', 'meta');
+				var dot = el('span', 'dot ' + (t.up ? 'up' : 'down'));
+				meta.appendChild(dot);
+				meta.appendChild(document.createTextNode(t.up ? 'Connected' : 'Not connected yet'));
+				if (t.description) meta.appendChild(document.createTextNode(' \u00b7 ' + t.description));
+				grow.appendChild(meta);
+				btn.appendChild(grow);
+				btn.appendChild(el('span', 'chev', '\u203A'));
+				on(btn, function() {
+					state.pickedTunnel = t.name;
+					state.pickedMacs = {};
+					showDevices();
+				});
+				list.appendChild(btn);
+			})(tunnels[j]);
+		}
 		frag.appendChild(list);
 
-		var foot = el('div', 'footer');
+		var foot2 = el('div', 'footer');
 		var reviewBtn = el('button', 'secondary', 'Review devices');
 		reviewBtn.type = 'button';
-		reviewBtn.addEventListener('click', function() { showReview(''); });
-		foot.appendChild(reviewBtn);
-		frag.appendChild(foot);
+		on(reviewBtn, function() { showReview(''); });
+		foot2.appendChild(reviewBtn);
+		frag.appendChild(foot2);
 		show(frag);
 	}
 
@@ -323,34 +402,36 @@
 			frag.appendChild(el('div', 'empty', 'No devices found on the network right now. Connect a device to Wi-Fi and refresh.'));
 		} else {
 			var list = el('div', 'list');
-			devices.forEach(function(d) {
-				var btn = el('button', 'btn device');
-				btn.type = 'button';
-				var box = el('span', 'box', '\u2713');
-				btn.appendChild(box);
-				var grow = el('span', 'grow');
-				grow.appendChild(el('div', 'name', deviceName(d)));
-				var meta = el('div', 'meta');
-				var viaText = 'Direct internet';
-				if (d.via && d.via !== 'direct') {
-					var vt = findTunnel(d.via);
-					viaText = 'Now: ' + (vt ? tunFullName(vt) : d.via);
-				}
-				meta.textContent = (d.ip || '') + ' \u00b7 ' + viaText;
-				grow.appendChild(meta);
-				btn.appendChild(grow);
-				btn.addEventListener('click', function() {
-					if (state.pickedMacs[d.mac]) {
-						delete state.pickedMacs[d.mac];
-						btn.classList.remove('sel');
-					} else {
-						state.pickedMacs[d.mac] = true;
-						btn.classList.add('sel');
+			for (var i = 0; i < devices.length; i++) {
+				(function(d) {
+					var btn = el('button', 'btn device');
+					btn.type = 'button';
+					var box = el('span', 'box', '\u2713');
+					btn.appendChild(box);
+					var grow = el('span', 'grow');
+					grow.appendChild(el('div', 'name', deviceName(d)));
+					var meta = el('div', 'meta');
+					var via = 'Direct internet';
+					if (d.via && d.via !== 'direct') {
+						var vt = findTunnel(d.via);
+						via = 'Now: ' + (vt ? tunFullName(vt) : d.via);
 					}
-					updateConnectBtn();
-				});
-				list.appendChild(btn);
-			});
+					meta.textContent = (d.ip || '') + ' \u00b7 ' + via;
+					grow.appendChild(meta);
+					btn.appendChild(grow);
+					on(btn, function() {
+						if (state.pickedMacs[d.mac]) {
+							delete state.pickedMacs[d.mac];
+							removeClass(btn, 'sel');
+						} else {
+							state.pickedMacs[d.mac] = true;
+							addClass(btn, 'sel');
+						}
+						updateConnectBtn();
+					});
+					list.appendChild(btn);
+				})(devices[i]);
+			}
 			frag.appendChild(list);
 		}
 
@@ -360,15 +441,15 @@
 		connectBtn.disabled = true;
 		var backBtn = el('button', 'secondary', 'Back');
 		backBtn.type = 'button';
-		backBtn.addEventListener('click', showCountries);
+		on(backBtn, showCountries);
 
 		function updateConnectBtn() {
-			var count = Object.keys(state.pickedMacs).length;
+			var count = keys(state.pickedMacs).length;
 			connectBtn.disabled = count === 0;
 			connectBtn.textContent = count ? 'Connect ' + count + (count === 1 ? ' device' : ' devices') : 'Connect';
 		}
-		connectBtn.addEventListener('click', function() {
-			var macs = Object.keys(state.pickedMacs);
+		on(connectBtn, function() {
+			var macs = keys(state.pickedMacs);
 			if (!macs.length) return;
 			var name = tunnel ? tunFullName(tunnel) : state.pickedTunnel;
 			doConnect(name, macs);
@@ -379,6 +460,14 @@
 		show(frag);
 	}
 
+	function plainMacs(macs) {
+		var out = [];
+		for (var i = 0; i < macs.length; i++) {
+			out.push(String(macs[i]).replace(/[^0-9a-fA-F]/g, ''));
+		}
+		return out;
+	}
+
 	function doConnect(tunnelNameText, macs) {
 		var box = el('div', 'center');
 		box.appendChild(el('div', 'spinner'));
@@ -386,16 +475,19 @@
 		box.appendChild(el('p', 'hint', 'Please wait. This can take up to half a minute.'));
 		show(box);
 
-		var plainMacs = macs.map(function(m) { return String(m).replace(/[^0-9a-fA-F]/g, ''); });
-		api({ action: 'connect', tunnel: state.pickedTunnel, mac: plainMacs }).then(function(res) {
-			return api({ action: 'status' }).then(function(st) {
+		api({ action: 'connect', tunnel: state.pickedTunnel, mac: plainMacs(macs) }, function(err) {
+			if (err) {
+				showError(err.message || String(err), function() { showDevices(); });
+				return;
+			}
+			api({ action: 'status' }, function(err2, st) {
+				if (err2) {
+					showError(err2.message || String(err2), function() { showDevices(); });
+					return;
+				}
 				state.status = st;
-				return res;
+				showDone(tunnelNameText, macs, false);
 			});
-		}).then(function() {
-			showDone(tunnelNameText, macs, false);
-		}).catch(function(e) {
-			showError(e.message || String(e), function() { showDevices(); });
 		});
 	}
 
@@ -410,38 +502,44 @@
 		box.appendChild(centerTop);
 
 		var list = el('div', 'done-list');
-		macs.forEach(function(mac) {
-			var d = findDevice(mac);
+		for (var i = 0; i < macs.length; i++) {
+			var d = findDevice(macs[i]);
 			var row = el('div', 'done-row');
 			row.appendChild(el('span', null, '\u2713'));
-			row.appendChild(el('span', null, d ? deviceName(d) : mac));
+			row.appendChild(el('span', null, d ? deviceName(d) : macs[i]));
 			if (d && d.ip) row.appendChild(el('span', 'ip', d.ip));
 			list.appendChild(row);
-		});
+		}
 		box.appendChild(list);
 
 		var foot = el('div', 'footer');
 		var revertBtn = el('button', 'revert', 'Revert');
 		revertBtn.type = 'button';
-		revertBtn.addEventListener('click', function() {
+		on(revertBtn, function() {
 			var wait = el('div', 'center');
 			wait.appendChild(el('div', 'spinner'));
 			wait.appendChild(el('h2', null, 'Putting things back'));
 			wait.appendChild(el('p', 'hint', 'Please wait.'));
 			show(wait);
-			api({ action: 'revert' }).then(function() {
-				return api({ action: 'status' });
-			}).then(function(st) {
-				state.status = st;
-				showCountries();
-			}).catch(function(e) {
-				showError(e.message || String(e), function() { load(); });
+			api({ action: 'revert' }, function(err) {
+				if (err) {
+					showError(err.message || String(err), function() { load(); });
+					return;
+				}
+				api({ action: 'status' }, function(err2, st) {
+					if (err2) {
+						showError(err2.message || String(err2), function() { load(); });
+						return;
+					}
+					state.status = st;
+					showCountries();
+				});
 			});
 		});
 		foot.appendChild(revertBtn);
 		var reviewBtn = el('button', 'secondary', 'Review devices');
 		reviewBtn.type = 'button';
-		reviewBtn.addEventListener('click', function() { showReview(''); });
+		on(reviewBtn, function() { showReview(''); });
 		foot.appendChild(reviewBtn);
 		box.appendChild(foot);
 		show(box);
@@ -470,30 +568,32 @@
 			frag.appendChild(el('div', 'empty', 'No devices found on the network right now.'));
 		} else {
 			var list = el('div', 'list');
-			devices.forEach(function(d) {
-				var btn = el('button', 'btn device');
-				btn.type = 'button';
-				btn.appendChild(el('span', 'box', '\u2713'));
-				var grow = el('span', 'grow');
-				grow.appendChild(el('div', 'name', deviceName(d)));
-				var meta = el('div', 'meta');
-				var dot = el('span', 'dot ' + (d.via && d.via !== 'direct' ? 'up' : 'down'));
-				meta.appendChild(dot);
-				meta.appendChild(document.createTextNode((d.ip ? d.ip + ' \u00b7 ' : '') + viaText(d.via)));
-				grow.appendChild(meta);
-				btn.appendChild(grow);
-				btn.addEventListener('click', function() {
-					if (state.reviewMacs[d.mac]) {
-						delete state.reviewMacs[d.mac];
-						btn.classList.remove('sel');
-					} else {
-						state.reviewMacs[d.mac] = true;
-						btn.classList.add('sel');
-					}
-					updateRevertBtn();
-				});
-				list.appendChild(btn);
-			});
+			for (var i = 0; i < devices.length; i++) {
+				(function(d) {
+					var btn = el('button', 'btn device');
+					btn.type = 'button';
+					btn.appendChild(el('span', 'box', '\u2713'));
+					var grow = el('span', 'grow');
+					grow.appendChild(el('div', 'name', deviceName(d)));
+					var meta = el('div', 'meta');
+					var dot = el('span', 'dot ' + (d.via && d.via !== 'direct' ? 'up' : 'down'));
+					meta.appendChild(dot);
+					meta.appendChild(document.createTextNode((d.ip ? d.ip + ' \u00b7 ' : '') + viaText(d.via)));
+					grow.appendChild(meta);
+					btn.appendChild(grow);
+					on(btn, function() {
+						if (state.reviewMacs[d.mac]) {
+							delete state.reviewMacs[d.mac];
+							removeClass(btn, 'sel');
+						} else {
+							state.reviewMacs[d.mac] = true;
+							addClass(btn, 'sel');
+						}
+						updateRevertBtn();
+					});
+					list.appendChild(btn);
+				})(devices[i]);
+			}
 			frag.appendChild(list);
 		}
 
@@ -504,7 +604,7 @@
 		revertBtn.style.opacity = '.45';
 		var backBtn = el('button', 'secondary', 'Back');
 		backBtn.type = 'button';
-		backBtn.addEventListener('click', function() {
+		on(backBtn, function() {
 			if (state.status && state.status.state && state.status.state.active) {
 				var st = state.status.state;
 				var tun = findTunnel(st.tunnel);
@@ -515,31 +615,37 @@
 		});
 
 		function updateRevertBtn() {
-			var count = Object.keys(state.reviewMacs).length;
+			var count = keys(state.reviewMacs).length;
 			revertBtn.disabled = count === 0;
 			revertBtn.style.opacity = count === 0 ? '.45' : '1';
 			revertBtn.textContent = count ? 'Revert ' + count + (count === 1 ? ' device' : ' devices') : 'Revert';
 		}
-		revertBtn.addEventListener('click', function() {
-			var macs = Object.keys(state.reviewMacs);
+		on(revertBtn, function() {
+			var macs = keys(state.reviewMacs);
 			if (!macs.length) return;
-			var names = macs.map(function(mac) {
-				var d = findDevice(mac);
-				return d ? deviceName(d) : mac;
-			});
+			var names = [];
+			for (var n = 0; n < macs.length; n++) {
+				var d = findDevice(macs[n]);
+				names.push(d ? deviceName(d) : macs[n]);
+			}
 			var wait = el('div', 'center');
 			wait.appendChild(el('div', 'spinner'));
 			wait.appendChild(el('h2', null, 'Putting things back'));
 			wait.appendChild(el('p', 'hint', 'Please wait. This can take up to half a minute.'));
 			show(wait);
-			var plainMacs = macs.map(function(m) { return String(m).replace(/[^0-9a-fA-F]/g, ''); });
-			api({ action: 'revert', mac: plainMacs }).then(function() {
-				return api({ action: 'status' });
-			}).then(function(st) {
-				state.status = st;
-				showReview('Done. ' + names.join(', ') + ' is off the VPN and back where it was.');
-			}).catch(function(e) {
-				showError(e.message || String(e), function() { showReview(''); });
+			api({ action: 'revert', mac: plainMacs(macs) }, function(err) {
+				if (err) {
+					showError(err.message || String(err), function() { showReview(''); });
+					return;
+				}
+				api({ action: 'status' }, function(err2, st) {
+					if (err2) {
+						showError(err2.message || String(err2), function() { showReview(''); });
+						return;
+					}
+					state.status = st;
+					showReview('Done. ' + names.join(', ') + ' is off the VPN and back where it was.');
+				});
 			});
 		});
 		foot.appendChild(revertBtn);
