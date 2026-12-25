@@ -5,6 +5,9 @@
 printf 'Content-Type: application/json\r\n'
 printf 'Cache-Control: no-store\r\n\r\n'
 
+# The backend uses this to find the visitor's own device in self-manage mode.
+export VPNHUB_CLIENT_IP="${REMOTE_ADDR:-}"
+
 QS="${QUERY_STRING:-}"
 act=""
 tunnel=""

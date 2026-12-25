@@ -217,6 +217,31 @@
 		return d.hostname || d.ip || d.mac || 'Device';
 	}
 
+	function selfManage() {
+		return !!(state.status && (state.status.self_manage === 1 || state.status.self_manage === '1'));
+	}
+
+	function selfMac() {
+		return (state.status && state.status.self_mac) || '';
+	}
+
+	function isSelfMac(mac) {
+		return String(mac || '').toLowerCase() === String(selfMac() || '').toLowerCase();
+	}
+
+	// Devices that any visitor may change, such as a shared TV.
+	function publicDevices() {
+		var out = [], list = (state.status && state.status.devices) || [];
+		for (var i = 0; i < list.length; i++)
+			if (list[i].public) out.push(list[i]);
+		return out;
+	}
+
+	function selfOnly(macs) {
+		var list = macs || [];
+		return list.length === 1 && isSelfMac(list[0]);
+	}
+
 	function show(node) {
 		app.textContent = '';
 		app.appendChild(node);
@@ -295,7 +320,15 @@
 		api({ action: 'status' }, function(err, st) {
 			if (err) { showError(err.message || String(err), load); return; }
 			state.status = st;
+			if (selfManage() && !selfMac() && !publicDevices().length) {
+				showError('This device is not in the router\'s device list yet. Connect it to Wi-Fi, then try again.', load);
+				return;
+			}
 			if (st.state && st.state.active) {
+				if (selfManage()) {
+					// The router sends only this device and the public devices.
+					if (!(st.state.macs && st.state.macs.length)) { showCountries(); return; }
+				}
 				var tun = findTunnel(st.state.tunnel);
 				showDone(tun ? tunFullName(tun) : st.state.tunnel, st.state.macs || [], true);
 			} else {
@@ -332,7 +365,11 @@
 
 		var frag = document.createDocumentFragment();
 		frag.appendChild(el('h2', null, 'Where do you want to go?'));
-		frag.appendChild(el('p', 'hint', 'Pick the VPN country. Then pick the devices that should use it.'));
+		frag.appendChild(el('p', 'hint', selfManage()
+			? (publicDevices().length
+				? 'Pick the VPN country. Then pick this device or a shared device.'
+				: 'Pick the VPN country. Then confirm to switch this device.')
+			: 'Pick the VPN country. Then pick the devices that should use it.'));
 
 		if (!tunnels.length) {
 			var empty = el('div', 'empty', 'No VPNs are ready. Add or enable a VPN in the VPN Hub admin page first.');
@@ -341,11 +378,13 @@
 			var again = el('button', 'secondary', 'Refresh');
 			again.type = 'button';
 			on(again, load);
-			var reviewBtnEmpty = el('button', 'secondary', 'Review devices');
-			reviewBtnEmpty.type = 'button';
-			on(reviewBtnEmpty, function() { showReview(''); });
 			foot.appendChild(again);
-			foot.appendChild(reviewBtnEmpty);
+			if (!selfManage()) {
+				var reviewBtnEmpty = el('button', 'secondary', 'Review devices');
+				reviewBtnEmpty.type = 'button';
+				on(reviewBtnEmpty, function() { showReview(''); });
+				foot.appendChild(reviewBtnEmpty);
+			}
 			frag.appendChild(foot);
 			show(frag);
 			return;
@@ -370,19 +409,64 @@
 				on(btn, function() {
 					state.pickedTunnel = t.name;
 					state.pickedMacs = {};
-					showDevices();
+					if (selfManage()) {
+						if (publicDevices().length) {
+							if (selfMac()) state.pickedMacs[selfMac()] = true;
+							showDevices();
+						} else {
+							showConfirm(t);
+						}
+					} else {
+						showDevices();
+					}
 				});
 				list.appendChild(btn);
 			})(tunnels[j]);
 		}
 		frag.appendChild(list);
 
-		var foot2 = el('div', 'footer');
-		var reviewBtn = el('button', 'secondary', 'Review devices');
-		reviewBtn.type = 'button';
-		on(reviewBtn, function() { showReview(''); });
-		foot2.appendChild(reviewBtn);
-		frag.appendChild(foot2);
+		if (!selfManage()) {
+			var foot2 = el('div', 'footer');
+			var reviewBtn = el('button', 'secondary', 'Review devices');
+			reviewBtn.type = 'button';
+			on(reviewBtn, function() { showReview(''); });
+			foot2.appendChild(reviewBtn);
+			frag.appendChild(foot2);
+		}
+		show(frag);
+	}
+
+	function showConfirm(t) {
+		var d = findDevice(selfMac());
+		var frag = document.createDocumentFragment();
+		frag.appendChild(el('h2', null, 'Confirm'));
+		frag.appendChild(el('p', 'hint', 'Check this device and country before you switch.'));
+
+		var list = el('div', 'done-list');
+		var row = el('div', 'done-row');
+		row.appendChild(el('span', null, d ? deviceName(d) : 'This device'));
+		if (d && d.ip) row.appendChild(el('span', 'ip', d.ip));
+		list.appendChild(row);
+		var row2 = el('div', 'done-row');
+		row2.appendChild(el('span', null, flag(t.country) + ' Country: ' + tunFullName(t)));
+		list.appendChild(row2);
+		frag.appendChild(list);
+
+		var foot = el('div', 'footer');
+		var yes = el('button', 'primary', 'Yes, switch');
+		yes.type = 'button';
+		on(yes, function() {
+			state.pickedTunnel = t.name;
+			state.pickedMacs = {};
+			state.pickedMacs[selfMac()] = true;
+			doConnect(tunFullName(t), [selfMac()]);
+		});
+		var no = el('button', 'secondary', 'No');
+		no.type = 'button';
+		on(no, function() { showCountries(); });
+		foot.appendChild(yes);
+		foot.appendChild(no);
+		frag.appendChild(foot);
 		show(frag);
 	}
 
@@ -396,7 +480,9 @@
 
 		var frag = document.createDocumentFragment();
 		frag.appendChild(el('h2', null, 'Which devices?'));
-		frag.appendChild(el('p', 'hint', 'Tap all the devices that should use ' + (tunnel ? tunFullName(tunnel) : state.pickedTunnel) + '. Then press Connect.'));
+		frag.appendChild(el('p', 'hint', selfManage()
+			? 'Tap this device or a shared device that should use ' + (tunnel ? tunFullName(tunnel) : state.pickedTunnel) + '. Then press Connect.'
+			: 'Tap all the devices that should use ' + (tunnel ? tunFullName(tunnel) : state.pickedTunnel) + '. Then press Connect.'));
 
 		if (!devices.length) {
 			frag.appendChild(el('div', 'empty', 'No devices found on the network right now. Connect a device to Wi-Fi and refresh.'));
@@ -416,9 +502,15 @@
 						var vt = findTunnel(d.via);
 						via = 'Now: ' + (vt ? tunFullName(vt) : d.via);
 					}
-					meta.textContent = (d.ip || '') + ' \u00b7 ' + via;
+					var prefix = '';
+					if (selfManage()) {
+						if (isSelfMac(d.mac)) prefix = 'This device \u00b7 ';
+						else if (d.public) prefix = 'Shared device \u00b7 ';
+					}
+					meta.textContent = prefix + (d.ip || '') + ' \u00b7 ' + via;
 					grow.appendChild(meta);
 					btn.appendChild(grow);
+					if (state.pickedMacs[d.mac]) addClass(btn, 'sel');
 					on(btn, function() {
 						if (state.pickedMacs[d.mac]) {
 							delete state.pickedMacs[d.mac];
@@ -448,6 +540,7 @@
 			connectBtn.disabled = count === 0;
 			connectBtn.textContent = count ? 'Connect ' + count + (count === 1 ? ' device' : ' devices') : 'Connect';
 		}
+		updateConnectBtn();
 		on(connectBtn, function() {
 			var macs = keys(state.pickedMacs);
 			if (!macs.length) return;
@@ -495,10 +588,32 @@
 		var box = document.createDocumentFragment();
 		var centerTop = el('div', 'center');
 		centerTop.appendChild(el('div', 'big-icon', '\u2713'));
-		centerTop.appendChild(el('h2', null, restored ? 'Devices are using ' + tunnelNameText : 'Done!'));
-		centerTop.appendChild(el('p', 'hint', restored
-			? 'These devices are on ' + tunnelNameText + ' now. Press Revert to put them back.'
-			: 'All set. ' + (macs.length === 1 ? 'This device is' : 'These ' + macs.length + ' devices are') + ' now using ' + tunnelNameText + '.'));
+		var headText, hintText;
+		if (restored) {
+			if (selfManage()) {
+				if (selfOnly(macs)) {
+					headText = 'This device is using ' + tunnelNameText;
+					hintText = 'This device is on ' + tunnelNameText + ' now. Press Revert to disconnect.';
+				} else {
+					headText = (macs.length === 1 ? 'Shared device is using ' : 'Devices are using ') + tunnelNameText;
+					hintText = 'These devices are on ' + tunnelNameText + ' now. Press Revert to put them back.';
+				}
+			} else {
+				headText = 'Devices are using ' + tunnelNameText;
+				hintText = 'These devices are on ' + tunnelNameText + ' now. Press Revert to put them back.';
+			}
+		} else {
+			headText = 'Done!';
+			if (selfManage()) {
+				hintText = selfOnly(macs)
+					? 'Done. This device is now using ' + tunnelNameText + '.'
+					: 'Done. ' + (macs.length === 1 ? 'This shared device is' : 'These ' + macs.length + ' devices are') + ' now using ' + tunnelNameText + '.';
+			} else {
+				hintText = 'All set. ' + (macs.length === 1 ? 'This device is' : 'These ' + macs.length + ' devices are') + ' now using ' + tunnelNameText + '.';
+			}
+		}
+		centerTop.appendChild(el('h2', null, headText));
+		centerTop.appendChild(el('p', 'hint', hintText));
 		box.appendChild(centerTop);
 
 		var list = el('div', 'done-list');
@@ -537,10 +652,12 @@
 			});
 		});
 		foot.appendChild(revertBtn);
-		var reviewBtn = el('button', 'secondary', 'Review devices');
-		reviewBtn.type = 'button';
-		on(reviewBtn, function() { showReview(''); });
-		foot.appendChild(reviewBtn);
+		if (!selfManage()) {
+			var reviewBtn = el('button', 'secondary', 'Review devices');
+			reviewBtn.type = 'button';
+			on(reviewBtn, function() { showReview(''); });
+			foot.appendChild(reviewBtn);
+		}
 		box.appendChild(foot);
 		show(box);
 	}
@@ -553,6 +670,12 @@
 
 	function showReview(note) {
 		var devices = ((state.status && state.status.devices) || []).slice();
+		if (selfManage()) {
+			var only = [];
+			for (var s = 0; s < devices.length; s++)
+				if (devices[s].mac === selfMac()) only.push(devices[s]);
+			devices = only;
+		}
 		devices.sort(function(a, b) {
 			var an = deviceName(a).toLowerCase(), bn = deviceName(b).toLowerCase();
 			return an < bn ? -1 : (an > bn ? 1 : 0);

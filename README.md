@@ -7,10 +7,27 @@ A simple LuCI app for OpenWrt. One page for VPNs.
 - Turn on a kill switch for devices that use a VPN.
 - Pause a VPN without deleting it.
 - See live speed and totals for each VPN and each device.
+- Use a simple page on phones and old TVs: pick a VPN, pick devices, press Connect. No login.
+- Turn on Self-management so each visitor changes only their own device, and list **Public manageable devices** (a Chromecast, a shared TV) that anyone can change.
 
 App name: **VPN Hub**. Package name: `luci-app-vpnhub`.
 
 ![VPN Hub page in LuCI](docs/screenshot.png)
+
+## Simple page
+
+Turn it on in **Services -> VPN Hub**, in the **Simple page** card. It opens on
+its own port (default `8088`): `http://ROUTER_IP:8088/`. It has no password.
+
+With **Self-management** on, a visitor sees only their own device and the
+**Public manageable devices** that you tick in the admin page.
+
+| Pick a VPN | Pick devices | Done |
+| --- | --- | --- |
+| ![Pick a VPN](docs/simple-page.png) | ![Pick devices](docs/simple-page-devices.png) | ![Done](docs/simple-page-done.png) |
+
+The screenshots use sample data (test VPNs and test devices), rendered from the
+real simple page.
 
 ## Status
 
@@ -78,12 +95,14 @@ luci-app-vpnhub/root/   files that go to the router, same paths
   usr/share/luci/menu.d/luci-app-vpnhub.json   menu entry
   usr/share/rpcd/acl.d/luci-app-vpnhub.json    access control
   www/luci-static/resources/view/vpnhub/overview.js   the page
+  www/vpnhub-simple/    simple page for phones and TVs, plus its CGI
   usr/libexec/vpnhub    backend (shell, returns JSON)
   etc/config/vpnhub     app settings (UCI)
   etc/init.d/vpnhub     re-applies rules and counters at boot
 install.sh              installer that runs on the router
 scripts/deploy.sh       copy files from a checkout to the router
 PLAN.md                 design and milestones
+docs/                   screenshots
 ```
 
 ## License

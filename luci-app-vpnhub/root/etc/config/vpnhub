@@ -4,6 +4,11 @@ config vpnhub 'config'
 	option strict_killswitch '0'
 	option simple_enabled '0'
 	option simple_port '8088'
+	option self_manage '0'
+	# Devices any visitor may manage on the simple page (MACs, self-manage on):
+	# list public_devices 'aa:bb:cc:dd:ee:ff'
+	list rotation ''
+	option rotation_interval '30'
 
 # config tunnel 'wgname'
 # 	option type 'wireguard'        # wireguard | openvpn
@@ -11,7 +16,8 @@ config vpnhub 'config'
 # 	option dev 'vpwg_wgname'       # Linux device name
 # 	option dns '10.255.255.2'      # DNS server used through this tunnel
 # 	option enabled '1'
+# 	option guest '1'               # 1 = guests can pick it on the simple page
 
 # config rule 'r_aabbccddeeff'
 # 	option mac 'aa:bb:cc:dd:ee:ff'
-# 	option tunnel 'wgname'         # tunnel name, or 'direct'
+# 	option tunnel 'wgname'         # tunnel name, 'direct' or 'rotate'

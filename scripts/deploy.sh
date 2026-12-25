@@ -13,7 +13,7 @@ if [ -z "$ROUTER" ]; then
 	exit 1
 fi
 
-BUILD="2026-12-25.4"
+BUILD="2026-12-25.6"
 BASE="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$BASE/luci-app-vpnhub/root"
 

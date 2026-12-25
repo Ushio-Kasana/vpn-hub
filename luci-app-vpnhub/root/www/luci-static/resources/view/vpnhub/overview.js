@@ -6,7 +6,7 @@
 var BACKEND = '/usr/libexec/vpnhub';
 var UPLOAD = '/tmp/vpnhub-upload';
 var POLL_MS = 2500;
-var BUILD = '2026-12-25.4';
+var BUILD = '2026-12-25.6';
 
 var CSS = ''
 	+ '.vpnhub h2 { margin-bottom: .2em }'
@@ -557,6 +557,14 @@ return view.extend({
 				});
 			}
 
+			function setGuest(name, on) {
+				setNote((on ? _('Showing VPN to guests') : _('Hiding VPN from guests')) + ': ' + name + ' ...');
+				return backend([ 'tunnel-guest', name, on ? '1' : '0' ]).then(refresh).catch(function(e) {
+					alert((e && e.message) ? e.message : String(e));
+					return refresh();
+				});
+			}
+
 			function deleteTunnel(name) {
 				if (!window.confirm(_('Delete VPN') + ' "' + name + '"?'))
 					return;
@@ -664,6 +672,7 @@ return view.extend({
 				var name = t.name || '';
 				var key = name.replace(/"/g, '');
 				var isOn = tunnelIsOn(t);
+				var isGuest = !(t.guest === 0 || t.guest === false);
 				var ts = tunnelState(t);
 
 				var details = [];
@@ -695,6 +704,11 @@ return view.extend({
 							E('div', { 'class': 'vpnhub-muted', 'data-tun-total': key }, [ 'Total \u2193 ' + fmtBytes(t.rx) + '  \u2191 ' + fmtBytes(t.tx) ])
 						]),
 						E('button', {
+							'class': 'cbi-button ' + (isGuest ? 'cbi-button-action' : 'cbi-button-neutral'),
+							title: _('Show or hide this VPN on the simple guest page'),
+							click: function() { setGuest(name, !isGuest); }
+						}, [ isGuest ? _('Guests: On') : _('Guests: Off') ]),
+						E('button', {
 							'class': 'cbi-button ' + (isOn ? 'cbi-button-neutral' : 'cbi-button-positive'),
 							click: function() { toggleTunnel(name, !isOn); }
 						}, [ isOn ? _('Disable') : _('Enable') ]),
@@ -718,18 +732,90 @@ return view.extend({
 				tunnelNodes.length ? E('div', {}, tunnelNodes) : E('p', [ E('em', [ _('No VPNs yet. Click "+ Add VPN" to upload a WireGuard or OpenVPN config.') ]) ])
 			));
 
+			// --- rotation: swap devices between a list of VPNs on a timer ---
+			var rotList = String(st.rotation || '').split(/\s+/).filter(function(x) { return !!x; });
+			var rotTunnels = tunnels.filter(function(t) { return tunnelIsOn(t); });
+			var rotCur = st.rotation_current || '';
+			var rotCurT = tunnels.filter(function(t) { return t.name === rotCur; })[0];
+			var rotIntIn = E('input', {
+				'class': 'cbi-input-text', type: 'number', min: 1, max: 1440,
+				value: String(st.rotation_interval || '30'), style: 'width:6em'
+			});
+			var rotErr = E('p', { 'class': 'vpnhub-error' });
+			var rotSaveBtn = E('button', { 'class': 'cbi-button cbi-button-positive' }, [ _('Save rotation') ]);
+			var rotChips = rotTunnels.map(function(t) {
+				var cb = E('input', {
+					type: 'checkbox', value: t.name,
+					checked: rotList.indexOf(t.name) >= 0 ? 'checked' : null
+				});
+				return E('label', { 'class': 'vpnhub-chip' }, [ cb, tunnelLabel(t) ]);
+			});
+			rotSaveBtn.addEventListener('click', function() {
+				var interval = String(rotIntIn.value || '').trim();
+				if (!/^[0-9]{1,4}$/.test(interval) || Number(interval) < 1 || Number(interval) > 1440) {
+					rotErr.textContent = _('Interval must be 1 to 1440 minutes.');
+					return;
+				}
+				var picked = [];
+				rotChips.forEach(function(lbl) {
+					var cb = lbl.querySelector('input');
+					if (cb && cb.checked)
+						picked.push(cb.value);
+				});
+				rotErr.textContent = '';
+				rotSaveBtn.disabled = true;
+				setNote(_('Saving the rotation list') + ' ...');
+				backend([ 'rotate-config', interval ].concat(picked)).then(function() {
+					return refresh();
+				}).then(function() {
+					setNote(_('Rotation list saved.'));
+				}).catch(function(e) {
+					rotSaveBtn.disabled = false;
+					rotErr.textContent = (e && e.message) ? e.message : String(e);
+					setNote('');
+				});
+			});
+			var rotStatus = rotList.length
+				? E('p', { 'class': 'vpnhub-muted' }, [
+					_('Now on') + ': ' + (rotCurT ? tunnelLabel(rotCurT) : (rotCur || _('none'))) +
+					'  \u00b7  ' + _('Changes every') + ' ' + String(st.rotation_interval || '30') + ' ' + _('minutes')
+				])
+				: E('p', { 'class': 'vpnhub-muted' }, [ _('No rotation list yet. Pick two or more VPNs below.') ]);
+			root.appendChild(card(
+				_('VPN rotation'),
+				_('Pick the VPNs to rotate through and the time between changes. Then set a device, or the default for guests, to "Rotate through VPN list" in the Devices table.'),
+				E('div', {}, [
+					E('div', { 'class': 'cbi-value' }, [
+						E('label', { 'class': 'cbi-value-title' }, [ _('VPNs in the list') ]),
+						E('div', { 'class': 'cbi-value-field' }, [
+							rotChips.length ? E('div', {}, rotChips) : E('em', [ _('No enabled VPNs.') ])
+						])
+					]),
+					E('div', { 'class': 'cbi-value' }, [
+						E('label', { 'class': 'cbi-value-title' }, [ _('Change every (minutes)') ]),
+						E('div', { 'class': 'cbi-value-field' }, [ rotIntIn ])
+					]),
+					rotStatus,
+					rotErr,
+					E('div', { 'class': 'right' }, [ rotSaveBtn ])
+				])
+			));
+
 			// --- devices / clients ---
 			var defaultSel = E('select', {
 				'class': 'cbi-input-select',
 				change: function(ev) { setDefault(ev.target.value); }
 			}, [
-				E('option', { value: '', selected: !defTunnel ? 'selected' : null }, [ _('Direct (no VPN)') ])
+				E('option', { value: '', selected: !defTunnel ? 'selected' : null }, [ _('Direct (no VPN)') ]),
+				E('option', { value: 'rotate', selected: defTunnel === 'rotate' ? 'selected' : null }, [ _('Rotate through VPN list') ])
 			].concat(tunnels.map(function(t) {
 				return E('option', { value: t.name, selected: defTunnel === t.name ? 'selected' : null }, [ tunnelLabel(t) ]);
 			})));
 
 			var defT = tunnels.filter(function(t) { return t.name === defTunnel; })[0];
-			var defLabel = defT ? tunnelLabel(defT) : _('Direct');
+			var defLabel = defTunnel === 'rotate'
+				? _('Rotate through VPN list')
+				: (defT ? tunnelLabel(defT) : _('Direct'));
 			var deviceRows = devices.map(function(d) {
 				var mac = d.mac || '';
 				var key = mac.replace(/"/g, '');
@@ -739,7 +825,8 @@ return view.extend({
 					change: function(ev) { setRule(mac, ev.target.value, rowLabel); }
 				}, [
 					E('option', { value: '', selected: !d.rule ? 'selected' : null }, [ _('Follow default') + ' (' + defLabel + ')' ]),
-					E('option', { value: 'direct', selected: d.rule === 'direct' ? 'selected' : null }, [ _('Direct (no VPN)') ])
+					E('option', { value: 'direct', selected: d.rule === 'direct' ? 'selected' : null }, [ _('Direct (no VPN)') ]),
+					E('option', { value: 'rotate', selected: d.rule === 'rotate' ? 'selected' : null }, [ _('Rotate through VPN list') ])
 				].concat(tunnels.map(function(t) {
 					return E('option', { value: t.name, selected: d.rule === t.name ? 'selected' : null }, [ tunnelLabel(t) ]);
 				})));
@@ -759,7 +846,7 @@ return view.extend({
 				E('div', { 'class': 'vpnhub-default' }, [
 					E('strong', [ _('Default for all devices:') ]), ' ',
 					defaultSel,
-					E('span', { 'class': 'vpnhub-muted' }, [ '  ' + _('Devices without their own rule follow this.') ])
+					E('span', { 'class': 'vpnhub-muted' }, [ '  ' + _('Devices without their own rule follow this, including guests.') ])
 				]),
 				E('div', { 'class': 'vpnhub-default' }, [
 					E('label', { style: 'cursor:pointer' }, [
@@ -833,9 +920,43 @@ return view.extend({
 				type: 'checkbox',
 				checked: simpleOn ? 'checked' : null
 			});
+			var selfManageOn = st.self_manage === 1 || st.self_manage === '1';
+			var selfManageCheck = E('input', {
+				type: 'checkbox',
+				checked: selfManageOn ? 'checked' : null
+			});
 			var simplePortIn = E('input', {
 				'class': 'cbi-input-text', type: 'number', min: 1, max: 65535,
 				value: simplePort, style: 'width:7em'
+			});
+			var stPublic = st.public_devices || [];
+			function isPublicMac(mac) {
+				var m = String(mac || '').toLowerCase();
+				for (var pi = 0; pi < stPublic.length; pi++)
+					if (String(stPublic[pi] || '').toLowerCase() === m) return true;
+				return false;
+			}
+			var publicChecks = [];
+			var publicBox = E('div', { 'class': 'cbi-value', style: selfManageOn ? '' : 'display:none' }, [
+				E('label', { 'class': 'cbi-value-title' }, [ _('Public manageable devices') ]),
+				E('div', { 'class': 'cbi-value-field' }, [
+					devices.length
+						? E('div', {}, devices.map(function(d) {
+							var cb = E('input', { type: 'checkbox', checked: isPublicMac(d.mac) ? 'checked' : null });
+							publicChecks.push({ mac: d.mac, cb: cb });
+							return E('label', { style: 'display:block; cursor:pointer; padding:.1em 0' }, [
+								cb, ' ', (d.hostname || _('Unknown')), ' ',
+								E('span', { 'class': 'vpnhub-muted' }, [ (d.ip || '') + '  ' + (d.mac || '') ])
+							]);
+						}))
+						: E('span', { 'class': 'vpnhub-muted' }, [ _('No devices found. Connect a device to your network and it appears here.') ]),
+					E('div', { 'class': 'cbi-value-description' }, [
+						_('Anyone who opens the simple page can also pick these devices, for example a Chromecast or a shared TV. Click Save to apply.')
+					])
+				])
+			]);
+			selfManageCheck.addEventListener('change', function() {
+				publicBox.style.display = selfManageCheck.checked ? '' : 'none';
 			});
 			var simpleUrlEl = E('div', { 'class': 'vpnhub-muted', style: 'margin-top:.4em' }, [
 				simpleOn
@@ -854,7 +975,14 @@ return view.extend({
 				simpleErr.textContent = '';
 				simpleSaveBtn.disabled = true;
 				setNote(_('Saving the simple page settings') + ' ...');
-				backend([ 'simple-config', on ? '1' : '0', port ]).then(function() {
+				var pubMacs = [];
+				for (var pc = 0; pc < publicChecks.length; pc++)
+					if (publicChecks[pc].cb.checked) pubMacs.push(publicChecks[pc].mac);
+				backend([ 'self-manage', selfManageCheck.checked ? '1' : '0' ]).then(function() {
+					return backend([ 'public-devices' ].concat(pubMacs));
+				}).then(function() {
+					return backend([ 'simple-config', on ? '1' : '0', port ]);
+				}).then(function() {
 					return refresh();
 				}).then(function() {
 					setNote(_('Simple page settings saved. The router web server restarts in a second.'));
@@ -883,6 +1011,16 @@ return view.extend({
 							E('div', { 'class': 'cbi-value-description' }, [ _('For example 8088. Do not use the LuCI port (usually 80 or 443).') ])
 						])
 					]),
+					E('div', { 'class': 'cbi-value' }, [
+						E('label', { 'class': 'cbi-value-title' }, [ _('Self-management') ]),
+						E('div', { 'class': 'cbi-value-field' }, [
+							E('label', { style: 'cursor:pointer' }, [
+								selfManageCheck, ' ', E('strong', [ _('Each visitor manages only their own device') ])
+							]),
+							E('div', { 'class': 'cbi-value-description' }, [ _('On: a visitor sees and changes only the device they are using, plus the public manageable devices below. Off: a visitor sees every device on the network.') ])
+						])
+					]),
+					publicBox,
 					simpleUrlEl,
 					simpleErr,
 					E('div', { 'class': 'right' }, [ simpleSaveBtn ])

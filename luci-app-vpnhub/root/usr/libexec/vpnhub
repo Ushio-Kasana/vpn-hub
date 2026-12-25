@@ -1,5 +1,5 @@
 #!/bin/sh
-# VPN Hub backend (v0.2, build 2026-12-25.4).
+# VPN Hub backend (v0.2, build 2026-12-25.6).
 # Called by the LuCI page: /usr/libexec/vpnhub <command> [args]
 # Output is JSON. See PLAN.md for the API.
 
@@ -8,6 +8,9 @@ set -u
 BACKEND_TMP="/tmp/vpnhub"
 UPLOAD="/tmp/vpnhub-upload"
 SIMPLE_STATE="$BACKEND_TMP.simple.state"
+ROTATE_STATE="$BACKEND_TMP.rotate"
+ROTATE_NEXT="$BACKEND_TMP.rotate.next"
+ROTATE_PID="$BACKEND_TMP.rotate.pid"
 WG_PREFIX="vpwg_"
 OVPN_NET_PREFIX="vpov_"
 OVPN_DEV_PREFIX="tunvp_"
@@ -72,6 +75,122 @@ rule_list() {
 
 tunnel_enabled() {
 	[ "$(uci -q get "vpnhub.$1.enabled" 2>/dev/null)" != "0" ]
+}
+
+rule_valid() {
+	[ "${1:-}" = "direct" ] || [ "${1:-}" = "rotate" ] || tunnel_exists "${1:-}"
+}
+
+# Devices that any visitor may manage on the simple page (self-manage mode).
+public_list() {
+	uci -q get vpnhub.config.public_devices 2>/dev/null
+}
+
+is_public_mac() {
+	local m want
+	m=$(mac_norm "${1:-}")
+	[ ${#m} -eq 12 ] || return 1
+	for want in $(public_list); do
+		[ "$(mac_norm "$want")" = "$m" ] && return 0
+	done
+	return 1
+}
+
+# --- VPN rotation: which VPNs, how often, and which one is active now ---
+rotation_list() {
+	uci -q get vpnhub.config.rotation 2>/dev/null
+}
+
+rotation_interval() {
+	local n
+	n=$(uci -q get vpnhub.config.rotation_interval 2>/dev/null)
+	case "$n" in ''|*[!0-9]*) n=30 ;; esac
+	[ "$n" -ge 1 ] || n=30
+	printf '%s' "$n"
+}
+
+rotation_current() {
+	local cur list t first
+	list=$(rotation_list)
+	[ -n "$list" ] || return 0
+	cur=$(cat "$ROTATE_STATE" 2>/dev/null)
+	if [ -n "$cur" ]; then
+		case " $list " in
+			*" $cur "*) tunnel_enabled "$cur" && { printf '%s' "$cur"; return 0; } ;;
+		esac
+	fi
+	first=""
+	for t in $list; do
+		tunnel_enabled "$t" || continue
+		[ -n "$first" ] || first="$t"
+	done
+	printf '%s' "$first"
+}
+
+resolve_tunnel() {
+	if [ "${1:-}" = "rotate" ]; then
+		rotation_current
+	else
+		printf '%s' "${1:-}"
+	fi
+}
+
+# Pick the next enabled VPN in the list that is not the current one.
+rotation_pick_next() {
+	local cur list enabled t first after
+	cur=$(rotation_current)
+	list=$(rotation_list)
+	enabled=""
+	for t in $list; do
+		tunnel_enabled "$t" && enabled="$enabled $t"
+	done
+	set -- $enabled
+	[ $# -ge 2 ] || return 0
+	after=""
+	first=""
+	for t in "$@"; do
+		[ -n "$first" ] || first="$t"
+		if [ -n "$after" ]; then
+			printf '%s' "$t"
+			return 0
+		fi
+		[ "$t" = "$cur" ] && after=1
+	done
+	printf '%s' "$first"
+}
+
+rotation_has_targets() {
+	local rsec
+	[ "$(uci -q get vpnhub.config.default_tunnel 2>/dev/null)" = "rotate" ] && return 0
+	for rsec in $(rule_list); do
+		[ "$(uci -q get "vpnhub.$rsec.tunnel" 2>/dev/null)" = "rotate" ] && return 0
+	done
+	return 1
+}
+
+rotation_reset() {
+	local int cur
+	int=$(rotation_interval)
+	cur=$(rotation_current)
+	if [ -n "$cur" ]; then
+		printf '%s' "$cur" > "$ROTATE_STATE"
+	else
+		rm -f "$ROTATE_STATE"
+	fi
+	printf '%s' "$(( $(date +%s) + int * 60 ))" > "$ROTATE_NEXT"
+}
+
+ensure_rotate_daemon() {
+	local pid
+	pid=$(cat "$ROTATE_PID" 2>/dev/null)
+	if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+		return 0
+	fi
+	( /usr/libexec/vpnhub rotate-daemon </dev/null >/dev/null 2>&1 & )
+}
+
+mac_for_ip() {
+	awk -v ip="${1:-}" '$2 == ip { m = $1; gsub(/:/, "", m); print m; exit }' "$BACKEND_TMP.devices" 2>/dev/null
 }
 
 sanitize_uplink() {
@@ -283,6 +402,7 @@ apply_uplink_routes() {
 # ---------------------------------------------------------------------------
 cmd_status() {
 	local def killswitch sep line dev gw metric t type iface dns enabled up rx tx ep mac ip host rule via down label desc country uplink simple_on simple_port
+	local self_manage rotation rotation_int rotation_cur def_via rawrule outrule guest pubm
 	build_devices
 	ensure_counters
 	read_counters
@@ -294,9 +414,17 @@ cmd_status() {
 	[ "$simple_on" = "1" ] || simple_on=0
 	simple_port=$(uci -q get vpnhub.config.simple_port 2>/dev/null)
 	valid_port "$simple_port" || simple_port=8088
+	self_manage=$(uci -q get vpnhub.config.self_manage 2>/dev/null)
+	[ "$self_manage" = "1" ] || self_manage=0
+	rotation=$(rotation_list)
+	rotation_int=$(rotation_interval)
+	rotation_cur=$(rotation_current)
+	def_via="$def"
+	[ "$def_via" = "rotate" ] && def_via="$rotation_cur"
 
-	printf '{"default_tunnel":"%s","strict_killswitch":%s,"simple_enabled":%s,"simple_port":"%s","uplinks":[' \
-		"$(json_escape "$def")" "$killswitch" "$simple_on" "$(json_escape "$simple_port")"
+	printf '{"default_tunnel":"%s","strict_killswitch":%s,"simple_enabled":%s,"simple_port":"%s","self_manage":%s,"rotation":"%s","rotation_interval":"%s","rotation_current":"%s","uplinks":[' \
+		"$(json_escape "$def")" "$killswitch" "$simple_on" "$(json_escape "$simple_port")" \
+		"$self_manage" "$(json_escape "$rotation")" "$(json_escape "$rotation_int")" "$(json_escape "$rotation_cur")"
 
 	ip -4 route show default 2>/dev/null | {
 		sep=""
@@ -335,9 +463,11 @@ cmd_status() {
 		desc=$(uci -q get "vpnhub.$t.description" 2>/dev/null)
 		country=$(uci -q get "vpnhub.$t.country" 2>/dev/null)
 		uplink=$(uci -q get "vpnhub.$t.uplink" 2>/dev/null)
-		printf '%s{"name":"%s","label":"%s","description":"%s","country":"%s","type":"%s","up":%s,"enabled":%s,"uplink":"%s","interface":"%s","dev":"%s","dns":"%s","endpoint":"%s","rx":%s,"tx":%s}' \
+		guest=$(uci -q get "vpnhub.$t.guest" 2>/dev/null)
+		[ "$guest" = "0" ] || guest=1
+		printf '%s{"name":"%s","label":"%s","description":"%s","country":"%s","type":"%s","up":%s,"enabled":%s,"guest":%s,"uplink":"%s","interface":"%s","dev":"%s","dns":"%s","endpoint":"%s","rx":%s,"tx":%s}' \
 			"$sep" "$(json_escape "$t")" "$(json_escape "$label")" "$(json_escape "$desc")" "$(json_escape "$country")" \
-			"$(json_escape "$type")" "$up" "$enabled" "$(json_escape "$uplink")" \
+			"$(json_escape "$type")" "$up" "$enabled" "$guest" "$(json_escape "$uplink")" \
 			"$(json_escape "$iface")" "$(json_escape "$dev")" "$(json_escape "$dns")" \
 			"$(json_escape "$ep")" "$rx" "$tx"
 		sep=","
@@ -348,15 +478,19 @@ cmd_status() {
 	sep=""
 	while read -r mac ip host; do
 		[ -n "$mac" ] || continue
-		rule=$(uci -q get "vpnhub.$(mac_sec "$mac").tunnel" 2>/dev/null)
+		rawrule=$(uci -q get "vpnhub.$(mac_sec "$mac").tunnel" 2>/dev/null)
+		rule="$rawrule"
+		[ "$rule" = "rotate" ] && rule="$rotation_cur"
 		# A rule for a paused VPN is kept, but the device follows the default.
 		if [ -n "$rule" ] && [ "$rule" != "direct" ] && ! tunnel_enabled "$rule"; then
 			rule=""
 		fi
+		outrule="$rule"
+		[ "$rawrule" = "rotate" ] && [ -n "$rule" ] && outrule="rotate"
 		if [ -n "$rule" ]; then
 			via="$rule"
-		elif [ -n "$def" ]; then
-			via="$def"
+		elif [ -n "$def_via" ]; then
+			via="$def_via"
 		else
 			via="direct"
 		fi
@@ -364,10 +498,18 @@ cmd_status() {
 		down=$(dev_stat "$ip" down)
 		printf '%s{"hostname":"%s","ip":"%s","mac":"%s","rule":"%s","via":"%s","rx":%s,"tx":%s}' \
 			"$sep" "$(json_escape "$host")" "$(json_escape "$ip")" "$(json_escape "$mac")" \
-			"$(json_escape "$rule")" "$(json_escape "$via")" "$down" "$up"
+			"$(json_escape "$outrule")" "$(json_escape "$via")" "$down" "$up"
 		sep=","
 	done < "$BACKEND_TMP.devices"
 
+	printf '],"public_devices":['
+	sep=""
+	for pubm in $(public_list); do
+		pubm=$(mac_pretty "$pubm")
+		[ ${#pubm} -eq 17 ] || continue
+		printf '%s"%s"' "$sep" "$(json_escape "$pubm")"
+		sep=","
+	done
 	printf ']}\n'
 }
 
@@ -423,7 +565,7 @@ apply_all() {
 	# $1 = "network" when a tunnel was added or removed: only then reload
 	# network/openvpn. Reloading network for a device rule bounces the tunnel
 	# and pbr can fail to set it up while the device is missing.
-	local do_net zone ifaces cur fw_changed i t strict sec rsec mac tun ip host ms psec tif label tdns def lan_dev lan_cidr src
+	local do_net zone ifaces cur fw_changed i t strict sec rsec mac tun rawtun ip host ms psec tif label tdns def lan_dev lan_cidr src
 	do_net="${1:-}"
 	log "apply start: ${do_net:-manual}"
 	repair_static_leases
@@ -482,8 +624,13 @@ apply_all() {
 	exceptions=""
 	for rsec in $(rule_list); do
 		mac=$(mac_norm "$(uci -q get "vpnhub.$rsec.mac" 2>/dev/null)")
-		tun=$(uci -q get "vpnhub.$rsec.tunnel" 2>/dev/null)
+		rawtun=$(uci -q get "vpnhub.$rsec.tunnel" 2>/dev/null)
+		tun="$rawtun"
 		[ ${#mac} -eq 12 ] || continue
+		if [ "$tun" = "rotate" ]; then
+			tun=$(rotation_current)
+			[ -n "$tun" ] || continue
+		fi
 		if [ "$tun" != "direct" ] && ! tunnel_exists "$tun"; then
 			uci -q delete "vpnhub.$rsec"
 			continue
@@ -525,6 +672,7 @@ apply_all() {
 
 	# --- default tunnel (all devices, except those with their own rule) ---
 	def=$(uci -q get vpnhub.config.default_tunnel 2>/dev/null)
+	[ "$def" = "rotate" ] && def=$(rotation_current)
 	if [ -n "$def" ] && tunnel_exists "$def" && tunnel_enabled "$def"; then
 		tif=$(uci -q get "vpnhub.$def.interface" 2>/dev/null)
 		tdns=$(uci -q get "vpnhub.$def.dns" 2>/dev/null)
@@ -967,6 +1115,7 @@ cmd_tunnel_delete() {
 	if [ "$(uci -q get vpnhub.config.default_tunnel 2>/dev/null)" = "$name" ]; then
 		uci set vpnhub.config.default_tunnel=''
 	fi
+	uci -q del_list "vpnhub.config.rotation=$name" 2>/dev/null
 	uci -q delete "vpnhub.$name"
 	uci -q commit vpnhub
 
@@ -1009,7 +1158,7 @@ cmd_rule_set() {
 		uci -q delete "vpnhub.$(mac_sec "$mac")"
 		uci -q commit vpnhub
 	else
-		if [ "$want" != "direct" ]; then
+		if [ "$want" != "direct" ] && [ "$want" != "rotate" ]; then
 			tunnel_exists "$want" || fail "No such VPN: $want"
 		fi
 		# Keep the device IP fixed so its routing rule keeps working.
@@ -1021,6 +1170,10 @@ cmd_rule_set() {
 		uci -q commit vpnhub
 	fi
 
+	if [ "$want" = "rotate" ]; then
+		ensure_rotate_daemon
+		rotation_reset
+	fi
 	apply_all
 	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1
 	printf '{"ok":true}\n'
@@ -1030,11 +1183,15 @@ cmd_default_set() {
 	local tun
 	tun="${1:-}"
 	[ "$tun" = "direct" ] && tun=""
-	if [ -n "$tun" ]; then
+	if [ -n "$tun" ] && [ "$tun" != "rotate" ]; then
 		tunnel_exists "$tun" || fail "No such VPN: $tun"
 	fi
 	uci set vpnhub.config.default_tunnel="$tun"
 	uci -q commit vpnhub
+	if [ "$tun" = "rotate" ]; then
+		ensure_rotate_daemon
+		rotation_reset
+	fi
 	apply_all
 	printf '{"ok":true}\n'
 }
@@ -1054,12 +1211,23 @@ cmd_killswitch_set() {
 # ---------------------------------------------------------------------------
 
 cmd_quick_status() {
-	local sep t type enabled up label desc country def rule via mac ip host m old tun
+	local sep t type enabled up label desc country guest def def_via rawrule outrule rule via mac ip host tun
+	local self_manage self_hex rotation m pubflag pub_macs pub_tun sm so stun keep p
 	build_devices
+	self_manage=$(uci -q get vpnhub.config.self_manage 2>/dev/null)
+	[ "$self_manage" = "1" ] || self_manage=0
+	self_hex=""
+	[ -n "${VPNHUB_CLIENT_IP:-}" ] && self_hex=$(mac_for_ip "$VPNHUB_CLIENT_IP")
+	rotation=$(rotation_current)
 	def=$(uci -q get vpnhub.config.default_tunnel 2>/dev/null)
-	printf '{"ok":true,"tunnels":['
+	def_via="$def"
+	[ "$def_via" = "rotate" ] && def_via="$rotation"
+	printf '{"ok":true,"self_manage":%s,"self_mac":"%s","tunnels":[' \
+		"$self_manage" "$(json_escape "$(mac_pretty "$self_hex")")"
 	sep=""
 	for t in $(tunnel_list); do
+		guest=$(uci -q get "vpnhub.$t.guest" 2>/dev/null)
+		[ "$guest" = "0" ] && continue
 		type=$(uci -q get "vpnhub.$t.type" 2>/dev/null)
 		label=$(uci -q get "vpnhub.$t.label" 2>/dev/null)
 		desc=$(uci -q get "vpnhub.$t.description" 2>/dev/null)
@@ -1086,33 +1254,71 @@ cmd_quick_status() {
 	sep=""
 	while read -r mac ip host; do
 		[ -n "$mac" ] || continue
-		rule=$(uci -q get "vpnhub.$(mac_sec "$mac").tunnel" 2>/dev/null)
+		pubflag=0
+		if [ "$self_manage" = "1" ]; then
+			m=$(mac_norm "$mac")
+			if [ "$m" != "$self_hex" ]; then
+				is_public_mac "$m" || continue
+				pubflag=1
+			fi
+		fi
+		rawrule=$(uci -q get "vpnhub.$(mac_sec "$mac").tunnel" 2>/dev/null)
+		rule="$rawrule"
+		[ "$rule" = "rotate" ] && rule="$rotation"
 		if [ -n "$rule" ] && [ "$rule" != "direct" ] && ! tunnel_enabled "$rule"; then
 			rule=""
 		fi
 		if [ -n "$rule" ]; then
 			via="$rule"
-		elif [ -n "$def" ]; then
-			via="$def"
+		elif [ -n "$def_via" ]; then
+			via="$def_via"
 		else
 			via="direct"
 		fi
-		printf '%s{"mac":"%s","ip":"%s","hostname":"%s","via":"%s"}' \
+		printf '%s{"mac":"%s","ip":"%s","hostname":"%s","via":"%s","public":%s}' \
 			"$sep" "$(json_escape "$(mac_pretty "$mac")")" "$(json_escape "$ip")" \
-			"$(json_escape "$host")" "$(json_escape "$via")"
+			"$(json_escape "$host")" "$(json_escape "$via")" "$pubflag"
 		sep=","
 	done < "$BACKEND_TMP.devices"
 	printf ']'
-	if [ -s "$SIMPLE_STATE" ]; then
-		tun=$(sed -n 's/^[^|]*|[^|]*|\([^|]*\).*/\1/p' "$SIMPLE_STATE" 2>/dev/null | head -n 1)
-		printf ',"state":{"active":true,"tunnel":"%s","macs":[' "$(json_escape "$tun")"
-		sep=""
-		while IFS='|' read -r m old tun; do
-			[ -n "$m" ] || continue
-			printf '%s"%s"' "$sep" "$(json_escape "$(mac_pretty "$m")")"
-			sep=","
+	# In self-manage mode a visitor sees this device and the public devices.
+	pub_macs=""
+	pub_tun=""
+	if [ "$self_manage" = "1" ] && [ -s "$SIMPLE_STATE" ]; then
+		while IFS='|' read -r sm so stun; do
+			[ ${#sm} -eq 12 ] || continue
+			keep=0
+			if [ -n "$self_hex" ] && [ "$sm" = "$self_hex" ]; then keep=1; fi
+			if [ "$keep" = "0" ] && is_public_mac "$sm"; then keep=1; fi
+			[ "$keep" = "1" ] || continue
+			[ -n "$pub_tun" ] || pub_tun="$stun"
+			pub_macs="$pub_macs$sm "
 		done < "$SIMPLE_STATE"
-		printf ']}'
+	fi
+	if [ -s "$SIMPLE_STATE" ]; then
+		if [ "$self_manage" = "1" ]; then
+			if [ -n "$pub_macs" ]; then
+				printf ',"state":{"active":true,"tunnel":"%s","macs":[' "$(json_escape "$pub_tun")"
+				sep=""
+				for p in $pub_macs; do
+					printf '%s"%s"' "$sep" "$(mac_pretty "$p")"
+					sep=","
+				done
+				printf ']}'
+			else
+				printf ',"state":{"active":false,"tunnel":"","macs":[]}'
+			fi
+		else
+			tun=$(sed -n 's/^[^|]*|[^|]*|\([^|]*\).*/\1/p' "$SIMPLE_STATE" 2>/dev/null | head -n 1)
+			printf ',"state":{"active":true,"tunnel":"%s","macs":[' "$(json_escape "$tun")"
+			sep=""
+			while IFS='|' read -r m so stun; do
+				[ -n "$m" ] || continue
+				printf '%s"%s"' "$sep" "$(json_escape "$(mac_pretty "$m")")"
+				sep=","
+			done < "$SIMPLE_STATE"
+			printf ']}'
+		fi
 	else
 		printf ',"state":{"active":false,"tunnel":"","macs":[]}'
 	fi
@@ -1120,13 +1326,34 @@ cmd_quick_status() {
 }
 
 cmd_quick_connect() {
-	local tun m sec ip host tmp sm so stun tm old skip targets count
+	local tun m sec ip host tmp sm so stun tm old skip targets count self_mac p self_allowed
 	tun="${1:-}"
 	shift
 	tunnel_exists "$tun" || fail "No such VPN: $tun"
 	tunnel_enabled "$tun" || fail "This VPN is paused. Enable it in VPN Hub first."
-	[ $# -ge 1 ] || fail "Pick at least one device."
 	build_devices
+	if [ "$(uci -q get vpnhub.config.self_manage 2>/dev/null)" = "1" ]; then
+		self_mac=$(mac_for_ip "${VPNHUB_CLIENT_IP:-}")
+		self_allowed=""
+		[ -n "$self_mac" ] && self_allowed="$self_mac"
+		for p in $(public_list); do
+			p=$(mac_norm "$p")
+			[ ${#p} -eq 12 ] || continue
+			case " $self_allowed " in *" $p "*) ;; *) self_allowed="$self_allowed $p" ;; esac
+		done
+		self_allowed=${self_allowed# }
+		if [ $# -lt 1 ] && [ -n "$self_mac" ]; then set -- "$self_mac"; fi
+		[ $# -ge 1 ] || fail "This device is not in the router's device list. Connect to Wi-Fi and try again."
+		# A visitor can change this device and the public manageable devices only.
+		for m in "$@"; do
+			m=$(mac_norm "$m")
+			case " $self_allowed " in
+				*" $m "*) ;;
+				*) fail "You can only change this device or a public manageable device." ;;
+			esac
+		done
+	fi
+	[ $# -ge 1 ] || fail "Pick at least one device."
 
 	targets=""
 	for m in "$@"; do
@@ -1161,7 +1388,7 @@ cmd_quick_connect() {
 			old=$(awk -F'|' -v m="$tm" '$1 == m { print $2; exit }' "$SIMPLE_STATE")
 		else
 			old=$(uci -q get "vpnhub.$(mac_sec "$tm").tunnel" 2>/dev/null)
-			if [ -n "$old" ] && [ "$old" != "direct" ] && ! tunnel_exists "$old"; then
+			if [ -n "$old" ] && ! rule_valid "$old"; then
 				old=""
 			fi
 		fi
@@ -1182,7 +1409,47 @@ cmd_quick_connect() {
 }
 
 cmd_quick_revert() {
-	local m old tun sec ip host tmp sm so stun sel found has_state
+	local m old tun sec ip host tmp sm so stun sel found has_state self_mac p keep self_allowed
+	if [ "$(uci -q get vpnhub.config.self_manage 2>/dev/null)" = "1" ]; then
+		build_devices
+		self_mac=$(mac_for_ip "${VPNHUB_CLIENT_IP:-}")
+		self_allowed=""
+		[ -n "$self_mac" ] && self_allowed="$self_mac"
+		for p in $(public_list); do
+			p=$(mac_norm "$p")
+			[ ${#p} -eq 12 ] || continue
+			case " $self_allowed " in *" $p "*) ;; *) self_allowed="$self_allowed $p" ;; esac
+		done
+		self_allowed=${self_allowed# }
+		if [ $# -gt 0 ]; then
+			for m in "$@"; do
+				m=$(mac_norm "$m")
+				[ ${#m} -eq 12 ] || fail "Bad device address."
+				case " $self_allowed " in
+					*" $m "*) ;;
+					*) fail "You can only change this device or a public manageable device." ;;
+				esac
+			done
+		else
+			# No list: put this device and public manageable devices back.
+			sel=""
+			if [ -r "$SIMPLE_STATE" ]; then
+				while IFS='|' read -r sm so stun; do
+					[ ${#sm} -eq 12 ] || continue
+					keep=0
+					if [ -n "$self_mac" ] && [ "$sm" = "$self_mac" ]; then keep=1; fi
+					if [ "$keep" = "0" ] && is_public_mac "$sm"; then keep=1; fi
+					[ "$keep" = "1" ] && sel="$sel $sm"
+				done < "$SIMPLE_STATE"
+			fi
+			sel=${sel# }
+			if [ -z "$sel" ]; then
+				printf '{"ok":true}\n'
+				return 0
+			fi
+			set -- $sel
+		fi
+	fi
 	if [ $# -gt 0 ]; then
 		# Revert only the chosen devices (from the Review devices screen).
 		build_devices
@@ -1216,7 +1483,7 @@ cmd_quick_revert() {
 			if [ "$has_state" = "0" ]; then
 				# No swap was recorded: take it off the VPN and send it direct.
 				old="direct"
-			elif [ -n "$old" ] && [ "$old" != "direct" ] && ! tunnel_exists "$old"; then
+			elif [ -n "$old" ] && ! rule_valid "$old"; then
 				old="direct"
 			fi
 			if [ -z "$old" ]; then
@@ -1253,7 +1520,7 @@ cmd_quick_revert() {
 		sec=$(mac_sec "$m")
 		if [ -z "$old" ]; then
 			uci -q delete "vpnhub.$sec"
-		elif [ "$old" = "direct" ] || tunnel_exists "$old"; then
+		elif rule_valid "$old"; then
 			if [ "$old" != "direct" ]; then
 				ip=$(ip_for_mac "$m")
 				host=$(host_for_mac "$m")
@@ -1318,6 +1585,106 @@ cmd_simple_config() {
 	printf '{"ok":true,"enabled":%s,"port":"%s"}\n' "$en" "$(json_escape "$port")"
 }
 
+cmd_tunnel_guest() {
+	local name on
+	name="${1:-}"
+	on="${2:-1}"
+	[ "$on" = "0" ] || on=1
+	tunnel_exists "$name" || fail "No such VPN: $name"
+	uci set "vpnhub.$name.guest=$on"
+	uci -q commit vpnhub
+	printf '{"ok":true}\n'
+}
+
+cmd_rotate_config() {
+	local interval t final
+	interval="${1:-}"
+	[ $# -ge 1 ] && shift
+	case "$interval" in ''|*[!0-9]*) fail "Interval must be a number of minutes." ;; esac
+	if [ "$interval" -lt 1 ] || [ "$interval" -gt 1440 ]; then
+		fail "Interval must be 1 to 1440 minutes."
+	fi
+	final=""
+	for t in "$@"; do
+		tunnel_exists "$t" || fail "No such VPN: $t"
+		case " $final " in *" $t "*) ;; *) final="$final $t" ;; esac
+	done
+	final=${final# }
+	uci -q delete vpnhub.config.rotation
+	for t in $final; do
+		uci add_list "vpnhub.config.rotation=$t"
+	done
+	uci set vpnhub.config.rotation_interval="$interval"
+	uci -q commit vpnhub
+	rotation_reset
+	ensure_rotate_daemon
+	apply_all
+	log "rotate-config: interval=$interval list='$final'"
+	printf '{"ok":true}\n'
+}
+
+cmd_self_manage() {
+	local on
+	on="${1:-0}"
+	[ "$on" = "1" ] || on=0
+	uci set vpnhub.config.self_manage="$on"
+	uci -q commit vpnhub
+	printf '{"ok":true}\n'
+}
+
+# List of devices (MACs) that any visitor may manage on the simple page.
+# No arguments clears the list.
+cmd_public_devices() {
+	local m list="" pm
+	for m in "$@"; do
+		m=$(mac_norm "$m")
+		[ ${#m} -eq 12 ] || fail "Bad device address."
+		pm=$(mac_pretty "$m")
+		case " $list " in *" $pm "*) ;; *) list="$list $pm" ;; esac
+	done
+	list=${list# }
+	uci -q delete vpnhub.config.public_devices
+	for pm in $list; do
+		uci add_list "vpnhub.config.public_devices=$pm"
+	done
+	uci -q commit vpnhub
+	log "public-devices: '$list'"
+	printf '{"ok":true}\n'
+}
+
+# Background loop: swap the rotation VPNs when the timer is due.
+cmd_rotate_daemon() {
+	local pid now next int nxt cur
+	pid=$(cat "$ROTATE_PID" 2>/dev/null)
+	if [ -n "$pid" ] && [ "$pid" != "$$" ] && kill -0 "$pid" 2>/dev/null; then
+		exit 0
+	fi
+	printf '%s' "$$" > "$ROTATE_PID"
+	while true; do
+		sleep 10
+		[ -n "$(rotation_list)" ] || continue
+		int=$(rotation_interval)
+		now=$(date +%s)
+		next=$(cat "$ROTATE_NEXT" 2>/dev/null)
+		case "$next" in
+			''|*[!0-9]*)
+				printf '%s' "$((now + int * 60))" > "$ROTATE_NEXT"
+				continue
+				;;
+		esac
+		[ "$now" -ge "$next" ] || continue
+		printf '%s' "$((now + int * 60))" > "$ROTATE_NEXT"
+		rotation_has_targets || continue
+		nxt=$(rotation_pick_next)
+		[ -n "$nxt" ] || continue
+		cur=$(rotation_current)
+		[ "$nxt" = "$cur" ] && continue
+		printf '%s' "$nxt" > "$ROTATE_STATE"
+		log "rotate: $cur -> $nxt"
+		apply_all
+	done
+}
+
 cmd="${1:-status}"
 case "$cmd" in
 	status) cmd_status ;;
@@ -1325,6 +1692,11 @@ case "$cmd" in
 	quick-connect) shift; cmd_quick_connect "$@" ;;
 	quick-revert) shift; cmd_quick_revert "$@" ;;
 	simple-config) shift; cmd_simple_config "$@" ;;
+	tunnel-guest) shift; cmd_tunnel_guest "$@" ;;
+	rotate-config) shift; cmd_rotate_config "$@" ;;
+	rotate-daemon) cmd_rotate_daemon ;;
+	self-manage) shift; cmd_self_manage "$@" ;;
+	public-devices) shift; cmd_public_devices "$@" ;;
 	tunnel-add) shift; cmd_tunnel_add "$@" ;;
 	tunnel-update) shift; cmd_tunnel_update "$@" ;;
 	tunnel-enable) shift; cmd_tunnel_enable "$@" ;;

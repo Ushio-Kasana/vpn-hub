@@ -5,6 +5,15 @@ START=99
 
 start() {
 	[ -x /usr/libexec/vpnhub ] && /usr/libexec/vpnhub apply >/dev/null 2>&1
+	# VPN rotation timer (does nothing when rotation is not set up).
+	/usr/libexec/vpnhub rotate-daemon </dev/null >/dev/null 2>&1 &
+}
+
+stop() {
+	local pid
+	pid=$(cat /tmp/vpnhub.rotate.pid 2>/dev/null)
+	[ -n "$pid" ] && kill "$pid" 2>/dev/null
+	rm -f /tmp/vpnhub.rotate.pid
 }
 
 reload() {
